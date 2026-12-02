@@ -1,0 +1,81 @@
+services:
+  kalender:
+    build: .
+    container_name: kalender
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run
+    ports:
+      - "127.0.0.1:8085:8085"
+    environment:
+      - TZ=Europe/Berlin
+      - STRICT_QUERY_PARAMS=1
+      # Orte, Karte, Wegzeit. Alle drei sind optional und stehen hier bewusst
+      # OHNE Vorgabewert: der Kalender laeuft ohne sie vollstaendig (Adressen
+      # bleiben Text, keine Karte, keine Wegzeiten), und die Dienste dahinter
+      # sind Homelab-Infrastruktur, die eine fremde Installation nicht hat.
+      # Werte gehoeren in die .env, Beispiele stehen in den Projektregeln.
+      - ADRESS_URL=${ADRESS_URL:-}
+      - ROUTING_URL=${ROUTING_URL:-}
+      - ROUTING_ART=${ROUTING_ART:-valhalla}
+      - OTP_URL=${OTP_URL:-}
+      - KARTEN_URL=${KARTEN_URL:-}
+      - WEG_STANDARD_MITTEL=${WEG_STANDARD_MITTEL:-pedestrian}
+      - WEG_PUFFER_MINUTEN=${WEG_PUFFER_MINUTEN:-5}
+      - WEG_VORLAUF_MINUTEN=${WEG_VORLAUF_MINUTEN:-45}
+    env_file:
+      - .env
+      # Getrennte Datei fuer das Mandanten-Geheimnis, NICHT in .env.
+      # Grund: host-router bindet `../kalender/.env` komplett als env_file ein,
+      # weil er genau einen Wert daraus braucht (KALENDER_PASSWORD). Alles, was in
+      # .env steht, landet damit auch in seinem Prozess: heute schon SECRET_KEY
+      # und FEED_TOKEN. Das Mandanten-Geheimnis gehoert dort nicht hin: es wuerde
+      # jedem, der den Router liest, erlauben, gueltige X-Saganta-Sub-Signaturen
+      # zu erzeugen und sich als beliebiger Mandant auszugeben.
+      # (Der Alt-Leak SECRET_KEY/FEED_TOKEN bleibt bestehen und ist ein eigener
+      # Schritt: er braucht eine eigene .env fuer den Router.)
+      - path: .env.tenant
+        required: false
+      # Dritte Datei, und zwar aus demselben Grund wie die zweite: hier steht
+      # das ntfy-Token des Kalenders (`NTFY_TOKEN`), mit dem er auf
+      # `saganta-*` schreiben darf. In die `.env` gehoert es nicht, weil
+      # host-router genau diese Datei komplett als env_file einbindet und
+      # das Token damit in einem fremden Prozess laege. `required: false`:
+      # ohne Token laeuft der Kalender vollstaendig, nur die Push-Nachrichten
+      # fallen weg (`send_ntfy_notification` prueft URL und Topic und ist
+      # sonst ein No-op).
+      - path: .env.push
+        required: false
+      # Vierte Datei: Melder-Token fuer `/api/zeit/ingest` (`ZEIT_INGEST_TOKENS`,
+      # je Quelle ein Geheimnis: bibliothek, fitness, lernstufe, schach). Gesetzt
+      # von der Tardis-Befehls-Freigabe `zeit-melder-einschalten` (alle vier in
+      # einem Lauf, wiederholbar). Ohne Datei ist der Eingang aus (403).
+      - path: .env.melder
+        required: false
+    volumes:
+      - ./data:/app/data
+    networks:
+      - app-net
+      - default
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8085/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "0.25"
+
+networks:
+  app-net:
+    ipam:
+      config:
+        - subnet: 10.212.2.0/24
