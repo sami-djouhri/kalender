@@ -22,7 +22,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-MINDEST_TESTS=772
+MINDEST_TESTS=784
 
 lauf(){
   if [ "$#" -gt 0 ]; then
@@ -36,6 +36,8 @@ lauf(){
     -e DATABASE_URL=sqlite:////tmp/kalender-unittest.db \
     -e KALENDER_PASSWORD=test-password \
     -e SECRET_KEY=test-secret \
+    -e ZEIT_INGEST_TOKENS= \
+    -e ZEIT_INGEST_TOKEN= \
     -e PYTHONPATH=/tmp/testdeps \
     -v "$(pwd):/work" -w /work \
     --entrypoint sh kalender \

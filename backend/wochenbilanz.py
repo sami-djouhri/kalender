@@ -76,8 +76,8 @@ def gemessene_minuten(db: Session, habit: Habit, week_start: date) -> dict:
     wartend = zuschneiden(_messungen(db, quellen, von, bis, WARTENDE_STAENDE))
 
     return {
-        "minuten": sum(s.minuten for s in gezaehlt),
-        "offene_minuten": sum(s.minuten for s in wartend),
+        "minuten": int(vereinigt_minuten((s.start, s.ende) for s in gezaehlt)),
+        "offene_minuten": int(vereinigt_minuten((s.start, s.ende) for s in wartend)),
         "quellen": sorted(quellen_text(q) for q in quellen),
     }
 

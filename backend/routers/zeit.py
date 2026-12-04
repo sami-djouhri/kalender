@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import handzeit, zeitstatistik
+from backend import handyzeit, handzeit, zeitstatistik
 from backend.database import get_db
 from backend.zeit_ingest import IngestFehler, _als_zeitpunkt
 
@@ -123,3 +123,45 @@ def statistik(week: str | None = Query(None), db: Session = Depends(get_db)):
 
     woche_start, _ = _parse_week_param(week)
     return zeitstatistik.woche(db, woche_start, handzeit.jetzt())
+
+
+class HandyEintrag(BaseModel):
+    taetigkeit: str = Field(..., min_length=1, max_length=100)
+    start: str
+    ende: str
+    extern_id: str = Field(..., min_length=1, max_length=200)
+    art: str | None = Field(default=None, max_length=20)
+    titel: str | None = Field(default=None, max_length=300)
+    genau: bool = False
+
+
+class HandyStapel(BaseModel):
+    eintraege: list[HandyEintrag] = Field(default_factory=list, max_length=handyzeit.MAX_EINTRAEGE)
+    # Beides gesetzt: der Stapel ist der ganze Stand dieses Zeitraums (`handyzeit.aufnehmen`).
+    fenster_von: str | None = None
+    fenster_bis: str | None = None
+
+
+@router.post("/handy")
+def handy(data: HandyStapel, db: Session = Depends(get_db)):
+    """Bildschirmzeit der Kalender-App (`backend/handyzeit.py`), Quelle fest `handy`."""
+    try:
+        return handyzeit.aufnehmen(
+            db, [e.model_dump() for e in data.eintraege], data.fenster_von, data.fenster_bis,
+        )
+    except IngestFehler as exc:
+        _fehler(exc)
+
+
+@router.get("/ist")
+def ist(
+    von: date_type = Query(...),
+    bis: date_type = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Gemessene Bloecke im Zeitraum, zugeschnitten wie die Bilanz: das Ist im Raster."""
+    if bis < von:
+        raise HTTPException(400, "'bis' liegt vor 'von'")
+    if (bis - von).days > 62:
+        raise HTTPException(400, "Zeitraum hoechstens 62 Tage")
+    return {"bloecke": handyzeit.ist_bloecke(db, von, bis)}

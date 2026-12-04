@@ -67,6 +67,7 @@ ARTEN = {
     "schlaf": "Schlaf",           # nur im Ist relevant (Uhr), nie geplant
     "spiel": "Spielen",           # gemessene Spielzeit (Melder am Klienten)
     "lernen": "Lernen",           # gemessene Lernzeit (Lernstufe meldet, seit 2026-11-15)
+    "handy": "Handy",             # Bildschirmzeit ohne eigene Art (Handy-Melder, seit 2026-12-04)
 }
 
 # Arten, die aus einer anderen Tabelle gespiegelt werden. Sie werden bei jedem
