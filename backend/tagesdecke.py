@@ -52,6 +52,7 @@ from backend.system_calendars import (
     GEBURTSTAGE_CALENDAR_ID,
 )
 from backend.wanduhr import als_wanduhr, tagesgrenzen
+from backend.zeitschnitt import vereinigen
 
 # Das Vokabular der Decke. Es gilt für Soll (TimeBlock.art) und Ist (ZeitIst.art),
 # damit ein Soll-Ist-Vergleich ohne Übersetzungstabelle auskommt.
@@ -896,12 +897,15 @@ def abgleich(db: Session, tag: date) -> dict:
         .all()
     )
 
-    ist_je_art: dict[str, int] = {}
+    # Je Art vereinigt, nicht summiert: Laptop und Handy, die zur selben Zeit ein
+    # Spiel melden, sind eine Stunde Spielen und nicht zwei.
+    zeiten_je_art: dict[str, list] = {}
     zuordnung: list[dict] = []
     for messung in messungen:
         m_start = als_wanduhr(messung.start)
         m_ende = als_wanduhr(messung.end)
-        ist_je_art[messung.art] = ist_je_art.get(messung.art, 0) + _minuten(m_start, m_ende)
+        zeiten_je_art.setdefault(messung.art, []).append(
+            (max(m_start, beginn), min(m_ende, ende)))
 
         bester: dict | None = None
         beste_deckung = 0
@@ -924,6 +928,10 @@ def abgleich(db: Session, tag: date) -> dict:
             "passt": bool(bester and bester["art"] == messung.art),
         })
 
+    ist_je_art = {
+        art: sum(_minuten(s, e) for s, e in vereinigen(zeiten))
+        for art, zeiten in zeiten_je_art.items()
+    }
     soll_je_art = decke["summe_je_art"]
     arten = sorted(set(soll_je_art) | set(ist_je_art))
     return {

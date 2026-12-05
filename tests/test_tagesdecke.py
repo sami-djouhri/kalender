@@ -707,6 +707,16 @@ class AbgleichTest(DeckeBasis):
         ergebnis = abgleich(self.db, FREI_DI)
         self.assertIn("training", ergebnis["abweichung_je_art"])
 
+    def test_zwei_quellen_zur_selben_zeit_zaehlen_einmal(self):
+        """Laptop und Handy melden dieselbe Stunde Spielen: eine Stunde, nicht zwei."""
+        for quelle in ("laptop", "handy"):
+            eintrag_aufnehmen(self.db, {
+                "quelle": quelle, "art": "spiel", "extern_id": f"s-{quelle}",
+                "start": _wanduhr(FREI_DI, 20), "ende": _wanduhr(FREI_DI, 21),
+            })
+        self.db.commit()
+        self.assertEqual(abgleich(self.db, FREI_DI)["ist_je_art"]["spiel"], 60)
+
     def test_abgleich_aendert_keine_zeile(self):
         """Eine Auswertung, die Daten verändert, macht aus einem Denkfehler einen
         Datenfehler."""

@@ -866,3 +866,37 @@ class FremdeBelegung(Base):
     start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ZeitRueckfrage(Base):
+    """Die Antwort auf eine Rueckfrage zu einem geplanten Fenster (`backend/rueckfragen.py`).
+
+    Gespeichert wird nur die ANTWORT; offene Fragen rechnet der Dienst bei jedem
+    Abruf neu aus der Messung. Eine Zeile je Sitzung: wer geantwortet hat, wird
+    nicht noch einmal gefragt.
+
+    Bewusst eine eigene Tabelle und nicht `ZeitIst.bestaetigt`: jede
+    Handy-Synchronisation schreibt alle Felder ihrer Zeilen neu, und das
+    Fenster-Ersetzen loescht Zeilen beim Umbenennen. Eine Antwort dort ginge beim
+    naechsten Abgleich verloren. Was eine Antwort bewirkt (Haken, verpasst), laeuft
+    ueber die vorhandenen Wege; diese Zeile ist das Gedaechtnis dafuer und die
+    Grundlage, aus der `rueckfragen.basis` lernt. STRICT-Tenant.
+    """
+
+    __tablename__ = "zeit_rueckfragen"
+    __table_args__ = (
+        UniqueConstraint("owner_sub", "session_id", name="uq_zeit_rueckfragen_session"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    owner_sub: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True, server_default=_OWNER
+    )
+    session_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    habit_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    # ja | teils | nein | unklar
+    antwort: Mapped[str] = mapped_column(String(10), nullable=False)
+    # Was der Dienst vor der Antwort geschaetzt hat, zum spaeteren Nachrechnen.
+    wahrscheinlichkeit: Mapped[float] = mapped_column(Float, nullable=False)
+    minuten: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

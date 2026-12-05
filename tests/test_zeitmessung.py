@@ -31,6 +31,7 @@ from backend.models import Habit, HabitQuelle, ZeitIst
 from backend.wochenbilanz import gemessene_minuten
 from backend.zeitschnitt import (
     LUECKE_MINUTEN,
+    LUECKENLOSE_QUELLEN,
     MINDEST_MINUTEN,
     MINDEST_MINUTEN_GENAU,
     mindestdauer,
@@ -130,6 +131,63 @@ class ZuschnittTest(unittest.TestCase):
         ])
         self.assertEqual(len(stuecke), 1)
         self.assertEqual(stuecke[0].minuten, 60)
+
+    def test_fremd_belegte_luecke_zaehlt_nicht_doppelt(self):
+        """Ein Geraet misst einen Menschen: was dieselbe Quelle in der Luecke
+        gemessen hat, war keine Pause der ersten Taetigkeit.
+
+        Gemessen am 2026-12-04: ohne diese Regel zaehlte jeder App-Wechsel
+        doppelt, und die Woche zeigte Parallelbetrieb, den es nie gab.
+        """
+        stuecke = zuschneiden([
+            _Messung("2026-10-25T18:00", "2026-10-25T18:20", taetigkeit="Minecraft"),
+            _Messung("2026-10-25T18:20", "2026-10-25T18:30", taetigkeit="Terraria"),
+            _Messung("2026-10-25T18:30", "2026-10-25T18:50", taetigkeit="Minecraft"),
+        ])
+        minecraft = [s for s in stuecke if s.taetigkeit == "Minecraft"]
+        self.assertEqual(len(minecraft), 1)
+        self.assertEqual(minecraft[0].minuten, 40)
+        self.assertEqual(sum(s.minuten for s in stuecke), 50)
+
+    def test_leere_luecke_bleibt_ueberbrueckt(self):
+        """Ohne fremde Messung bleibt es beim Ueberbruecken (Lernstufe pulst nur
+        bei bedienter Seite, wer liest, hat Luecken ohne aufzuhoeren)."""
+        stuecke = zuschneiden([
+            _Messung("2026-10-25T18:00", "2026-10-25T18:20", quelle="lernstufe"),
+            _Messung("2026-10-25T18:25", "2026-10-25T18:45", quelle="lernstufe"),
+        ])
+        self.assertEqual(stuecke[0].minuten, 45)
+
+    def test_lueckenlose_quelle_zaehlt_nur_gemessenes(self):
+        """Am Handy ist eine Luecke Bildschirm aus: verbunden ja, gezaehlt nein."""
+        stuecke = zuschneiden([
+            _Messung("2026-10-25T18:00", "2026-10-25T18:08", quelle="handy", taetigkeit="kategorie:video"),
+            _Messung("2026-10-25T18:12", "2026-10-25T18:20", quelle="handy", taetigkeit="kategorie:video"),
+        ])
+        self.assertEqual(len(stuecke), 1)
+        self.assertEqual(stuecke[0].minuten, 16)
+
+    def test_mindestdauer_gilt_fuer_die_zaehlende_zeit(self):
+        """Zweimal drei Minuten mit Pause dazwischen sind ein Blick, kein Block."""
+        self.assertEqual(zuschneiden([
+            _Messung("2026-10-25T18:00", "2026-10-25T18:03", quelle="handy", taetigkeit="kategorie:video"),
+            _Messung("2026-10-25T18:10", "2026-10-25T18:13", quelle="handy", taetigkeit="kategorie:video"),
+        ]), [])
+
+    def test_umfeld_wirkt_auch_wenn_es_nicht_mitgezaehlt_wird(self):
+        """Die Bilanz sieht nur die Kennungen eines Ziels; die fremde App kommt
+        ueber das Umfeld herein und zieht trotzdem ab."""
+        eigen = [
+            _Messung("2026-10-25T18:00", "2026-10-25T18:02", quelle="lernstufe", taetigkeit="mathe", genau=True),
+            _Messung("2026-10-25T18:12", "2026-10-25T18:14", quelle="lernstufe", taetigkeit="mathe", genau=True),
+        ]
+        fremd = _Messung("2026-10-25T18:02", "2026-10-25T18:12", quelle="lernstufe", taetigkeit="wiso")
+        self.assertEqual(zuschneiden(eigen)[0].minuten, 14)
+        self.assertEqual(zuschneiden(eigen, umfeld=eigen + [fremd])[0].minuten, 4)
+
+    def test_handy_ist_die_lueckenlose_quelle(self):
+        from backend import handyzeit
+        self.assertIn(handyzeit.QUELLE, LUECKENLOSE_QUELLEN)
 
 
 class BilanzTest(unittest.TestCase):

@@ -49,18 +49,32 @@ def _messungen(db: Session, quellen: list[HabitQuelle], von: date, bis: date, st
     """
     if not quellen:
         return []
+    return _messungen_mit_umfeld(db, quellen, von, bis, staende)[0]
+
+
+def _messungen_mit_umfeld(db: Session, quellen: list[HabitQuelle], von: date, bis: date,
+                          staende) -> tuple[list[ZeitIst], list[ZeitIst]]:
+    """Wie `_messungen`, dazu alle Zeilen derselben Dienste (jeder Stand).
+
+    Das Umfeld braucht der Zuschnitt, um eine fremd belegte Luecke zu erkennen:
+    zwei Minuten Duolingo, zehn Minuten eine andere App, zwei Minuten Duolingo sind
+    vier Minuten Sprachen und nicht vierzehn (`zeitschnitt.zuschneiden`).
+    """
+    if not quellen:
+        return [], []
     paare = {(q.dienst, q.kennung) for q in quellen}
-    kandidaten = (
+    umfeld = (
         db.query(ZeitIst)
         .filter(
             ZeitIst.date >= von,
             ZeitIst.date <= bis,
-            ZeitIst.bestaetigt.in_(staende),
             ZeitIst.quelle.in_({q.dienst for q in quellen}),
         )
         .all()
     )
-    return [z for z in kandidaten if (z.quelle, z.taetigkeit or "") in paare]
+    eigene = [z for z in umfeld
+              if z.bestaetigt in staende and (z.quelle, z.taetigkeit or "") in paare]
+    return eigene, umfeld
 
 
 def gemessene_minuten(db: Session, habit: Habit, week_start: date) -> dict:
@@ -72,12 +86,12 @@ def gemessene_minuten(db: Session, habit: Habit, week_start: date) -> dict:
     von, bis = _wochenfenster(week_start)
     quellen = db.query(HabitQuelle).filter(HabitQuelle.habit_id == habit.id).all()
 
-    gezaehlt = zuschneiden(_messungen(db, quellen, von, bis, ZAEHLENDE_STAENDE))
-    wartend = zuschneiden(_messungen(db, quellen, von, bis, WARTENDE_STAENDE))
+    gezaehlt = zuschneiden(*_messungen_mit_umfeld(db, quellen, von, bis, ZAEHLENDE_STAENDE))
+    wartend = zuschneiden(*_messungen_mit_umfeld(db, quellen, von, bis, WARTENDE_STAENDE))
 
     return {
-        "minuten": int(vereinigt_minuten((s.start, s.ende) for s in gezaehlt)),
-        "offene_minuten": int(vereinigt_minuten((s.start, s.ende) for s in wartend)),
+        "minuten": int(vereinigt_minuten(i for s in gezaehlt for i in s.zaehlende())),
+        "offene_minuten": int(vereinigt_minuten(i for s in wartend for i in s.zaehlende())),
         "quellen": sorted(quellen_text(q) for q in quellen),
     }
 
@@ -111,8 +125,9 @@ def vereinigt_minuten(intervalle) -> float:
 def gemessene_intervalle(db: Session, habit_id: str, von: date, bis: date) -> list[tuple[datetime, datetime]]:
     """Zugeschnittene, zaehlende Messungen dieses Ziels als (start, ende), Wanduhr."""
     quellen = db.query(HabitQuelle).filter(HabitQuelle.habit_id == habit_id).all()
-    return [(_ohne_zone(s.start), _ohne_zone(s.ende))
-            for s in zuschneiden(_messungen(db, quellen, von, bis, ZAEHLENDE_STAENDE))]
+    return [(_ohne_zone(a), _ohne_zone(b))
+            for s in zuschneiden(*_messungen_mit_umfeld(db, quellen, von, bis, ZAEHLENDE_STAENDE))
+            for a, b in s.zaehlende()]
 
 
 def abgehakte_intervalle(db: Session, habit_id: str, von: datetime, bis: datetime) -> list[tuple[datetime, datetime]]:

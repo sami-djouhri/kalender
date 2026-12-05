@@ -304,6 +304,37 @@ class KonfliktLoesenTest(Grundlage):
         self.assertIsNone(self.db.get(Event, fest.id))
         self.assertEqual(konflikte.bereich(self.db, MO, MO), [])
 
+    def test_einzeltermin_mit_datumskennung_wird_verschoben_nicht_kopiert(self):
+        """/api/events gibt auch Einzelterminen `basis::datum` (2026-12-05).
+
+        Vorher galt jedes `::` als Serien-Vorkommen: ein EXDATE am Einzeltermin
+        (wirkungslos) plus eine Kopie am neuen Platz, der Termin stand zweimal da.
+        """
+        ev = self.termin("Zahnarzt", um(MO, 10), um(MO, 11), projekt="garten")
+        konflikt_loesen.loesen(self.db, "termin", f"{ev.id}::{MO.isoformat()}", "verschieben",
+                               um(MO + timedelta(days=1), 10))
+        alle = self.db.query(Event).filter(Event.title == "Zahnarzt").all()
+        self.assertEqual(len(alle), 1)
+        self.assertEqual(alle[0].start.replace(tzinfo=None), um(MO + timedelta(days=1), 10).replace(tzinfo=None))
+        self.assertFalse(alle[0].recurrence_exdates)
+
+    def test_einzeltermin_mit_datumskennung_wird_nicht_ausgesetzt(self):
+        self.termin("Modellbau", um(MO, 17), um(MO, 19), activity_type="hobby")
+        self.termin("Zahnarzt", um(MO, 18), um(MO, 19))
+        paar = self._paar()
+        aktionen = {(w["aktion"], w["ziel"]["titel"]) for w in konflikt_loesen.wege(self.db, paar["a"], paar["b"])}
+        self.assertNotIn(("aussetzen", "Modellbau"), aktionen)
+        self.assertIn(("loeschen", "Modellbau"), aktionen)
+
+    def test_verschobenes_vorkommen_behaelt_ganztaegig_und_projekt(self):
+        serie = self.termin("Muell raus", um(MO - timedelta(weeks=1), 0), um(MO - timedelta(weeks=1), 23, 59),
+                            recurrence_rule="FREQ=WEEKLY;BYDAY=MO", all_day=True, projekt="haushalt")
+        konflikt_loesen.loesen(self.db, "termin", f"{serie.id}::{MO.isoformat()}", "verschieben",
+                               um(MO + timedelta(days=1), 0))
+        kopie = self.db.query(Event).filter(Event.title == "Muell raus", Event.recurrence_rule.is_(None)).one()
+        self.assertTrue(kopie.all_day)
+        self.assertEqual(kopie.projekt, "haushalt")
+
     def test_kuerzen_einer_sitzung_pinnt_sie(self):
         h = self.habit("Lesen", stunden=4.0, dauer=120)
         schedule_week(self.db, _week_start_from_date(MO))

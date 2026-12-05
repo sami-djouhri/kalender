@@ -70,6 +70,7 @@ from backend.models import (
     Todo,
     TodoCompletion,
     ZeitIst,
+    ZeitRueckfrage,
     Papierkorb,
 )
 from backend.system_calendars import FEIERTAG_CALENDAR_ID
@@ -101,6 +102,7 @@ STRICT_TENANT_MODELS = (
     Lernziel,
     FremdeBelegung,
     Papierkorb,
+    ZeitRueckfrage,
     # Neue STRICT-Modelle hier eintragen (z.B. kuenftig ExternalCalendar/ExternalEvent
     # fuer abonnierte iCal-Feeds), mehr ist fuer die Isolation nicht noetig.
 )

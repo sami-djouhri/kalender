@@ -30,6 +30,21 @@ def _basis(id_: str) -> str:
     return id_.split("::")[0]
 
 
+def _ist_vorkommen(db: Session, id_: str) -> bool:
+    """Ein Serien-Vorkommen, nicht nur eine Kennung mit Datum.
+
+    `/api/events` gibt auch Einzelterminen die Form `basis::datum`
+    (`recurrence._instance_dict`). Wer allein am `::` entscheidet, behandelt jeden
+    Einzeltermin als Vorkommen: Aussetzen traegt ein EXDATE ein, das bei einem
+    Einzeltermin nichts bewirkt, und Verschieben legte zusaetzlich eine Kopie an
+    (Termin stand danach zweimal da). Gefunden 2026-12-05.
+    """
+    if "::" not in id_:
+        return False
+    basis = db.get(Event, _basis(id_))
+    return bool(basis is not None and basis.recurrence_rule)
+
+
 def flexibel(db: Session, eintrag: dict) -> bool:
     if eintrag["art"] == "sitzung":
         return True
@@ -140,7 +155,7 @@ def wege(db: Session, a: dict, b: dict) -> list[dict]:
                       "start": _iso(ee), "ende": _iso(ze),
                       "text": f"„{zweiter['titel']}“ erst ab {_hhmm(ee)}"})
     for e in (erster, zweiter):
-        if e["art"] == "sitzung" or "::" in e["id"]:
+        if e["art"] == "sitzung" or _ist_vorkommen(db, e["id"]):
             liste.append({"aktion": "aussetzen", "ziel": _ziel(e),
                           "text": f"„{e['titel']}“ diesmal aussetzen"})
         elif e["art"] == "termin":
@@ -161,7 +176,7 @@ def vorschlag(db: Session, a: dict, b: dict) -> dict:
     minuten = int(_dauer(w) // 60)
     tag = datetime.fromisoformat(w["start"]).date()
     optionen = [{"aktion": "verschieben", **p} for p in freie_plaetze(db, tag, minuten, ausser=w)]
-    if w["art"] == "sitzung" or "::" in w["id"]:
+    if w["art"] == "sitzung" or _ist_vorkommen(db, w["id"]):
         optionen.append({"aktion": "aussetzen"})
     return {"weicht": w, "optionen": optionen, "wege": wege(db, a, b)}
 
@@ -213,7 +228,7 @@ def loesen(db: Session, art: str, id_: str, aktion: str,
         basis = db.get(Event, _basis(id_))
         if basis is None:
             raise LookupError("Termin nicht gefunden")
-        if "::" in id_:
+        if _ist_vorkommen(db, id_):
             datum = id_.split("::")[1][:10]
             alt = [x for x in (basis.recurrence_exdates or "").split(",") if x]
             basis.recurrence_exdates = ",".join(sorted(set(alt + [datum])))
@@ -225,7 +240,8 @@ def loesen(db: Session, art: str, id_: str, aktion: str,
                 neu_start, neu_ende = _neue_grenzen(aktion, alt_start, alt_ende, start, ende)
                 db.add(Event(calendar_id=basis.calendar_id, title=basis.title,
                              description=basis.description, location=basis.location,
-                             start=neu_start, end=neu_ende, all_day=False,
+                             start=neu_start, end=neu_ende, all_day=basis.all_day,
+                             projekt=basis.projekt,
                              reminder_minutes=basis.reminder_minutes,
                              activity_type=basis.activity_type,
                              lat=basis.lat, lon=basis.lon, travel_mode=basis.travel_mode))

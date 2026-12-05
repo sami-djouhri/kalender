@@ -46,6 +46,7 @@ from backend.models import (
     Todo,
     TodoCompletion,
     ZeitIst,
+    ZeitRueckfrage,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,7 @@ _EXPORT_MODELS = [
     ("habit_quellen", HabitQuelle),
     ("time_blocks", TimeBlock),
     ("zeit_ist", ZeitIst),
+    ("zeit_rueckfragen", ZeitRueckfrage),
     ("fokusphasen", Fokusphase),
     ("lernplaene", Lernplan),
     ("lernziele", Lernziel),
@@ -132,6 +134,7 @@ _DELETE_MODELS = [
     HabitQuelle,
     TimeBlock,
     ZeitIst,
+    ZeitRueckfrage,
     Lernziel,
     Lernplan,
     Fokusphase,

@@ -33,7 +33,7 @@ from backend.tagesdecke import ARTEN
 from backend.wanduhr import als_wanduhr
 from backend.wochenbilanz import ZAEHLENDE_STAENDE
 from backend.zeit_ingest import IngestFehler, _als_zeitpunkt, stapel_aufnehmen
-from backend.zeitschnitt import zuschneiden
+from backend.zeitschnitt import LUECKE_MINUTEN, mindestdauer, vereinigen, zuschneiden
 
 QUELLE = "handy"
 
@@ -128,6 +128,67 @@ def _ohne_zone(t: datetime) -> datetime:
     return t.replace(tzinfo=None) if t.tzinfo else t
 
 
+def _handy_bloecke(zeilen, titel: dict, gewohnheit: dict) -> list[dict]:
+    """Die Bildschirmzeit des Handys als wenige Bloecke mit Anteilen.
+
+    Owner 04.12.: am Handy wird staendig zwischen Apps gewechselt, in der Woche
+    zaehlt deshalb nur „Handy" als Ganzes. Je App ein Streifen hiess bei 150
+    Abschnitten am Tag zwanzig Splitter, die sich nach dem Ueberbruecken auch noch
+    gegenseitig ueberdeckten, obwohl am Telefon nie zwei Apps zugleich vorne sind.
+    Verbunden wird wie im Zuschnitt (Luecke bis `LUECKE_MINUTEN`), gezaehlt nur die
+    gemessene Vordergrundzeit; welche Apps darin lagen, steht in `anteile`.
+    """
+    roh = sorted((_ohne_zone(z.start), _ohne_zone(z.end), z) for z in zeilen)
+    gruppen: list[list] = []
+    for start, ende, z in roh:
+        if gruppen and (start - gruppen[-1][-1][1]).total_seconds() / 60 <= LUECKE_MINUTEN:
+            gruppen[-1].append((start, max(ende, gruppen[-1][-1][1]), z))
+        else:
+            gruppen.append([(start, ende, z)])
+
+    bloecke = []
+    for gruppe in gruppen:
+        genau = any(bool(z.genau) for _, _, z in gruppe)
+        minuten_je: dict[tuple[str, str], float] = {}
+        for _, _, z in gruppe:
+            k = (z.art, z.taetigkeit or "")
+            minuten_je[k] = minuten_je.get(k, 0) + (
+                _ohne_zone(z.end) - _ohne_zone(z.start)).total_seconds() / 60
+        gesamt = sum((e - s).total_seconds() for s, e in vereinigen(
+            (_ohne_zone(z.start), _ohne_zone(z.end)) for _, _, z in gruppe)) / 60
+        if gesamt < mindestdauer(genau):
+            continue
+        anteile = []
+        for (art, kennung), minuten in sorted(minuten_je.items(), key=lambda x: -x[1]):
+            habit = gewohnheit.get((QUELLE, kennung))
+            anteile.append({
+                "titel": titel.get((QUELLE, kennung), (None, None))[1] or kennung,
+                "art": art,
+                "minuten": int(round(minuten)),
+                "habit_id": habit[0] if habit else None,
+                "habit_name": habit[1] if habit else None,
+            })
+        # Ein Ziel traegt der Block nur, wenn es ihn ueberwiegend fuellt: zehn
+        # Minuten Duolingo in einer Stunde Social sind keine Stunde Sprachen.
+        fuehrend = anteile[0] if anteile and anteile[0]["minuten"] * 2 >= gesamt else None
+        ziel = fuehrend if fuehrend and fuehrend["habit_id"] else None
+        bloecke.append({
+            "start": gruppe[0][0].isoformat(timespec="minutes"),
+            "ende": max(e for _, e, _ in gruppe).isoformat(timespec="minutes"),
+            "minuten": int(gesamt),
+            "art": "handy",
+            "art_name": ARTEN["handy"],
+            "quelle": QUELLE,
+            "taetigkeit": "",
+            "titel": ARTEN["handy"],
+            "habit_id": ziel["habit_id"] if ziel else None,
+            "habit_name": ziel["habit_name"] if ziel else None,
+            "spur": "handy",
+            "anteile": anteile,
+        })
+    return bloecke
+
+
 def ist_bloecke(db: Session, von: date, bis: date) -> list[dict]:
     """Was gemessen wurde, zugeschnitten wie in der Bilanz: die Bloecke fuer das Raster.
 
@@ -138,6 +199,12 @@ def ist_bloecke(db: Session, von: date, bis: date) -> list[dict]:
     Die Gewohnheit steht dabei, wenn eine Quelle des Blocks einer zugeordnet ist,
     damit die Oberflaeche „Sprachen (Duolingo)" schreiben kann statt nur des
     Paketnamens.
+
+    Zwei Spuren (`spur`, seit 2026-12-04): `handy` sind die zusammengefassten
+    Bloecke des Telefons (`_handy_bloecke`), `taetigkeit` alles, was ein Melder
+    oder der Timer gemeldet hat. Sie liegen bewusst nebeneinander und nicht in
+    einer Spur: YouTube am Handy waehrend eines Spiels am Laptop ist kein
+    Widerspruch, und uebereinander gezeichnet verdeckte der eine den anderen.
     """
     zeilen = (
         db.query(ZeitIst)
@@ -162,8 +229,8 @@ def ist_bloecke(db: Session, von: date, bis: date) -> list[dict]:
     ):
         gewohnheit[(quelle.dienst, quelle.kennung)] = (habit.id, habit.name)
 
-    bloecke = []
-    for s in zuschneiden(zeilen):
+    bloecke = _handy_bloecke([z for z in zeilen if z.quelle == QUELLE], titel, gewohnheit)
+    for s in zuschneiden([z for z in zeilen if z.quelle != QUELLE]):
         schluessel = (s.quelle, s.taetigkeit or "")
         habit = gewohnheit.get(schluessel)
         bloecke.append({
@@ -177,5 +244,8 @@ def ist_bloecke(db: Session, von: date, bis: date) -> list[dict]:
             "titel": titel.get(schluessel, (None, None))[1] or s.taetigkeit or ARTEN.get(s.art, s.art),
             "habit_id": habit[0] if habit else None,
             "habit_name": habit[1] if habit else None,
+            "spur": "taetigkeit",
+            "anteile": [],
         })
+    bloecke.sort(key=lambda b: b["start"])
     return bloecke

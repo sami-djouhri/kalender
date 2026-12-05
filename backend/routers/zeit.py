@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import handyzeit, handzeit, zeitstatistik
+from backend import handyzeit, handzeit, rueckfragen, zeitstatistik
 from backend.database import get_db
 from backend.zeit_ingest import IngestFehler, _als_zeitpunkt
 
@@ -165,3 +165,29 @@ def ist(
     if (bis - von).days > 62:
         raise HTTPException(400, "Zeitraum hoechstens 62 Tage")
     return {"bloecke": handyzeit.ist_bloecke(db, von, bis)}
+
+
+@router.get("/rueckfragen")
+def rueckfragen_offen(alle: bool = Query(False), db: Session = Depends(get_db)):
+    """Hoechstens zwei Rueckfragen zu geplanten Fenstern (`backend/rueckfragen.py`).
+
+    `alle=true` zeigt jede Schaetzung der letzten 48 h, auch die sicheren.
+    """
+    return {"fragen": rueckfragen.offene(db, alle=alle)}
+
+
+class Rueckantwort(BaseModel):
+    antwort: str = Field(..., pattern=r"^(ja|teils|nein|unklar)$")
+    minuten: int | None = Field(default=None, ge=1, le=24 * 60)
+
+
+@router.post("/rueckfragen/{session_id}")
+def rueckfrage_beantworten(session_id: str, data: Rueckantwort, db: Session = Depends(get_db)):
+    try:
+        return rueckfragen.beantworten(db, session_id, data.antwort, data.minuten)
+    except ValueError as exc:
+        if isinstance(exc, IngestFehler):
+            _fehler(exc)
+        raise HTTPException(409, str(exc))
+    except LookupError as exc:
+        _fehler(exc)

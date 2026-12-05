@@ -149,7 +149,8 @@ class HandyzeitTest(unittest.TestCase):
                                    headers=self.auth).json()
         self.assertEqual(antwort["entfernt"], 1)
         bloecke = self._ist()
-        self.assertEqual([b["titel"] for b in bloecke], ["YouTube"])
+        self.assertEqual([[a["titel"] for a in b["anteile"]] for b in bloecke], [["YouTube"]])
+        self.assertEqual(bloecke[0]["minuten"], 60)
 
     def test_ohne_fenster_bleibt_altes_stehen_und_ausserhalb_wird_nichts_entfernt(self):
         frueh = self._eintrag("kategorie:video", 300, 260)
@@ -181,9 +182,57 @@ class HandyzeitTest(unittest.TestCase):
         )
         bloecke = self._ist()
         self.assertEqual(len(bloecke), 1)
-        self.assertEqual(bloecke[0]["titel"], "YouTube")
-        self.assertEqual(bloecke[0]["minuten"], 40)
+        self.assertEqual(bloecke[0]["spur"], "handy")
+        self.assertEqual(bloecke[0]["titel"], "Handy")
+        self.assertEqual(bloecke[0]["anteile"][0]["titel"], "YouTube")
+        # 35 und nicht 40: die fuenf Minuten dazwischen war der Bildschirm aus.
+        self.assertEqual(bloecke[0]["minuten"], 35)
         self.assertEqual(bloecke[0]["art_name"], "Handy")
+
+    def test_app_wechsel_ist_ein_handy_block_ohne_ueberlappung(self):
+        """Owner 04.12.: am Handy wird staendig gewechselt, in der Woche zaehlt nur
+        „Handy". Vorher: drei Streifen, die sich nach dem Ueberbruecken ueberdeckten."""
+        self._senden(
+            self._eintrag("kategorie:video", 60, 45, titel="Video"),
+            self._eintrag("kategorie:social", 45, 40, titel="Social"),
+            self._eintrag("kategorie:video", 40, 25, titel="Video"),
+            self._eintrag("kategorie:social", 25, 20, titel="Social"),
+        )
+        bloecke = self._ist()
+        self.assertEqual(len(bloecke), 1)
+        self.assertEqual(bloecke[0]["minuten"], 40)
+        self.assertEqual([a["titel"] for a in bloecke[0]["anteile"]], ["Video", "Social"])
+        self.assertEqual([a["minuten"] for a in bloecke[0]["anteile"]], [30, 10])
+        self.assertIsNone(bloecke[0]["habit_id"])
+
+    def test_melder_und_handy_liegen_in_getrennten_spuren(self):
+        """YouTube am Handy waehrend eines Spiels am Laptop ist kein Widerspruch."""
+        self._senden(self._eintrag("kategorie:video", 60, 20, titel="Video"))
+        with SessionLocal() as db:
+            db.add(ZeitIst(
+                date=self.jetzt.date(), start=self.jetzt - timedelta(minutes=60),
+                end=self.jetzt - timedelta(minutes=10), art="spiel", quelle="laptop",
+                extern_id="spiel-1", taetigkeit="Minecraft", bestaetigt="automatisch",
+            ))
+            db.commit()
+        spuren = {b["spur"]: b for b in self._ist()}
+        self.assertEqual(set(spuren), {"handy", "taetigkeit"})
+        self.assertEqual(spuren["taetigkeit"]["minuten"], 50)
+        self.assertEqual(spuren["handy"]["minuten"], 40)
+
+    def test_fremde_app_in_der_luecke_zaehlt_nicht_aufs_ziel(self):
+        """Zwei Minuten Duolingo, zehn Minuten etwas anderes, zwei Minuten Duolingo
+        sind vier Minuten Sprachen und nicht vierzehn."""
+        habit_id = self._habit("Sprachen", ("handy", "com.duolingo"))
+        self._senden(
+            self._eintrag("com.duolingo", 30, 28, titel="Duolingo", art="lernen", genau=True),
+            self._eintrag("kategorie:social", 28, 18, titel="Social"),
+            self._eintrag("com.duolingo", 18, 16, titel="Duolingo", art="lernen", genau=True),
+        )
+        self.assertEqual(self._bilanz(habit_id)["minuten"], 4)
+        block = self._ist()[0]
+        # Social fuellt den Block ueberwiegend: er traegt das Ziel nicht.
+        self.assertIsNone(block["habit_id"])
 
     def test_genaue_gewohnheits_app_zaehlt_ab_einer_minute_und_traegt_das_ziel(self):
         habit_id = self._habit("Sprachen", ("handy", "com.duolingo"))
@@ -192,6 +241,7 @@ class HandyzeitTest(unittest.TestCase):
         bloecke = self._ist()
         self.assertEqual(len(bloecke), 1)
         self.assertEqual(bloecke[0]["habit_name"], "Sprachen")
+        self.assertEqual(bloecke[0]["anteile"][0]["habit_name"], "Sprachen")
         self.assertEqual(bloecke[0]["habit_id"], habit_id)
         self.assertEqual(self._bilanz(habit_id)["minuten"], 5)
 
