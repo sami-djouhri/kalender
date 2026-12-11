@@ -136,9 +136,9 @@ def token_bekannt(token: str | None) -> bool:
         return False
     tokens = melder_tokens()
     if tokens:
-        return any(hmac.compare_digest(token, wert) for wert in tokens.values())
+        return any(hmac.compare_digest(token.encode("utf-8"), wert.encode("utf-8")) for wert in tokens.values())
     if settings.ZEIT_INGEST_TOKEN:
-        return hmac.compare_digest(token, settings.ZEIT_INGEST_TOKEN)
+        return hmac.compare_digest(token.encode("utf-8"), settings.ZEIT_INGEST_TOKEN.encode("utf-8"))
     return False
 
 
@@ -163,13 +163,13 @@ def pruefe_token(token: str | None, quelle: str | None = None) -> bool:
     if tokens:
         erwartet = tokens.get((quelle or "").strip())
         if erwartet:
-            return hmac.compare_digest(token, erwartet)
+            return hmac.compare_digest(token.encode("utf-8"), erwartet.encode("utf-8"))
         # Kein Eintrag für diese Quelle: abgelehnt. Bewusst kein Rückfall auf den
         # alten Sammel-Token, sonst wäre die Bindung mit einem gesetzten Alt-Wert
         # wieder aufgehoben, und das stillschweigend.
         return False
     if settings.ZEIT_INGEST_TOKEN:
-        return hmac.compare_digest(token, settings.ZEIT_INGEST_TOKEN)
+        return hmac.compare_digest(token.encode("utf-8"), settings.ZEIT_INGEST_TOKEN.encode("utf-8"))
     return False
 
 

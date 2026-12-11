@@ -30,6 +30,7 @@ VORRANG_LERNZIEL = 1
 VORRANG_SPORT = 2
 VORRANG_REST = 3
 SPORT_MINDESTANTEIL = 0.5
+HOBBY_ABEND_MINUTEN = 180
 ERSATZ_HEIMWEG_MINUTEN = 30
 SITZUNG_MIN, SITZUNG_MAX, SITZUNG_PROBEN = 15, 120, 3
 PAUSE_ANTEIL = 4
@@ -331,16 +332,43 @@ def woche(db: Session, woche_start: date, wuensche: dict[str, float] | None = No
         rest -= zuteilung[hid]
     uebrige = [h for h, p in prio.items() if p == VORRANG_REST]
     summe = sum(bedarf[h] for h in uebrige)
-    faktor = 1.0 if summe <= rest or summe == 0 else max(0.0, rest) / summe
+    hobby_abend = lernziele.datiertes_ziel_offen(db)
+    deckel = rest
+    if hobby_abend and summe > HOBBY_ABEND_MINUTEN:
+        deckel = min(rest, float(HOBBY_ABEND_MINUTEN))
+        warnungen.append("hobby_abend")
+    faktor = 1.0 if summe <= deckel or summe == 0 else max(0.0, deckel) / summe
     for hid in uebrige:
         zuteilung[hid] = bedarf[hid] * faktor
-    if faktor < 1.0:
+    if faktor < 1.0 and "hobby_abend" not in warnungen:
         warnungen.append("rest_gekuerzt")
 
     ergebnis = {"frei": frei, "zuteilung": zuteilung, "bedarf": bedarf,
-                "vorrang": prio, "warnungen": warnungen}
+                "vorrang": prio, "warnungen": warnungen,
+                "hobby_abend_tag": _hobby_abend_tag(db, tage) if hobby_abend else None}
     c[schluessel] = ergebnis
     return ergebnis
+
+
+def _hobby_abend_tag(db: Session, tage: list[date]) -> date | None:
+    """Der Tag der Woche fuer den Hobby-Abend: ein freier Tag mit der meisten
+    freien Zeit, sonst der Werktag mit der meisten; krank nie."""
+    from backend.routers.daytype import _get_daytype_display
+
+    beste = None
+    for t in tage:
+        typ = _get_daytype_display(db, t)
+        if typ == "krank":
+            continue
+        rang = (1 if typ in FREIE_TAGESTYPEN else 0, freie_minuten(db, t), -t.toordinal())
+        if beste is None or rang > beste[0]:
+            beste = (rang, t)
+    return beste[1] if beste else None
+
+
+def hobby_abend_tag(db: Session, woche_start: date) -> date | None:
+    """Siehe HOBBY_ABEND_MINUTEN; None, wenn kein datiertes Lernziel offen ist."""
+    return woche(db, woche_start).get("hobby_abend_tag")
 
 
 def ziel_minuten(db: Session, habit, woche_start: date) -> float:

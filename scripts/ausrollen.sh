@@ -52,7 +52,7 @@ docker tag "$(docker inspect --format '{{.Image}}' kalender)" "kalender-rollback
 echo "   kalender-rollback:vor-$KURZ"
 
 echo "== 4. Bauen und starten"
-docker compose up -d --build kalender
+python3 interne Notiz bau kalender
 warte_gesund kalender
 
 echo "== 5. Tagestyp nachher"
@@ -70,7 +70,7 @@ echo "   gleich, in Ordnung"
 
 if [ "$MIT_BFF" = "--mit-bff" ]; then
   echo "== 6. kalender-bff"
-  ( cd ../saganta/infra && docker compose -f docker-compose.yml -f docker-compose.override.lan.yml up -d --build kalender-bff )
+  ( cd ../saganta/infra && python3 interne Notiz bau -f docker-compose.yml -f docker-compose.override.lan.yml kalender-bff )
   warte_gesund saganta-kalender-bff
 fi
 

@@ -31,8 +31,28 @@ Gelerntes faellt in Reihenfolge der Termine auf die Ziele, ein Ueberschuss beim
 ersten zaehlt fuer das naechste. Ein Ziel ohne Termin rechnet wie bisher.
 
 Gelernt zaehlt: abgehakte Sitzungen der Gewohnheit und vergangene Vorkommen der
-verknuepften Serien (CompTIA-Abend, TryHackMe). Eine Probepruefungs-Rueckmeldung
-aus der Lernplattform ist vorgesehen (Owner-Wahl), aber noch nicht angebunden.
+verknuepften Serien (CompTIA-Abend, TryHackMe).
+
+Mehr Lernen in der freien Zeit (Owner 2026-12-07, vier Auswahlrunden):
+
+- **Geplantes Pensum** = gerechnetes Pensum mal `PENSUM_PUFFER` (20 % Luft),
+  nie unter `PENSUM_MINDEST_MINUTEN` (10 h), solange ein datiertes Ziel offen
+  ist (`pensum_geplant_minuten`). Das gerechnete Pensum bleibt sichtbar
+  (`pensum_stunden_woche`), geplant wird `pensum_geplant_stunden_woche`.
+- **Pruefungsphase** (`pruefungsphase_sichern`): zu jeder Gewohnheit mit
+  datiertem Ziel haelt der Dienst eine Fokusphase von heute bis zur naechsten
+  Pruefung mit ihr als Fuell-Gewohnheit vor. Freie Tage bekommen so
+  zuerst Lernbloecke (`scheduler._freie_tage_fuellen`). Nichts ruht dabei.
+  Verschiebt sich der Termin, waechst die Phase mit; angelegt wird sie beim
+  Anlegen und Aendern eines Ziels und in jeder Wochenplanung.
+- **Hobby-Abend**: solange ein datiertes Ziel offen ist, bekommen die
+  uebrigen Gewohnheiten (nicht Sport) zusammen hoechstens `budget.HOBBY_ABEND_MINUTEN`
+  je Woche, an einem Tag (`budget.hobby_abend_tag`).
+- **Lernstand aus der Lernplattform** (`lernstand_setzen`/`lernstand_fuer`):
+  die Lernstufe schickt mit den Lernminuten ihre Einschaetzung je Kurs
+  (Reife in Prozent, geschaetzter Rest in Minuten). Der Reiter Lernen zeigt
+  sie neben dem eingetragenen Bedarf; uebernommen wird nur per Knopf
+  (`bedarf_vorschlag_stunden`), nie von selbst.
 """
 from __future__ import annotations
 
@@ -41,8 +61,13 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy.orm import Session
 
-from backend.models import Event, HabitSession, Lernziel
+from backend.models import Event, Fokusphase, HabitQuelle, HabitSession, Lernziel
 from backend.system_calendars import TERMINE_CAL_ID
+
+PENSUM_PUFFER = 1.2
+PENSUM_MINDEST_MINUTEN = 600
+PRUEFUNGSPHASE_PRAEFIX = "Prüfungsphase: "
+LERNSTAND_SCHLUESSEL = "lernstand"
 
 
 def _cache(db: Session) -> dict:
@@ -202,12 +227,30 @@ def pensum_minuten(db: Session, habit_id: str, ab: date | None = None,
     return max(rechnung(db, z, ab=ab, bedarf=bedarf)["pensum_minuten"] for z in datiert)
 
 
+def pensum_geplant_minuten(db: Session, habit_id: str, ab: date | None = None,
+                           bedarf: dict[str, float] | None = None) -> float:
+    """Was der Planer anstrebt: Pensum plus Puffer, mindestens PENSUM_MINDEST_MINUTEN.
+
+    Nur fuer datierte Ziele; ein Ziel mit Termin folgt hat ein vom Owner gesetztes
+    Wochenpensum, das bleibt, wie es ist. Ohne Rest (alles gelernt) bleibt 0.
+    """
+    pensum = pensum_minuten(db, habit_id, ab=ab, bedarf=bedarf)
+    if pensum <= 0 or not any(z.pruefung is not None for z in offen(db, habit_id)):
+        return pensum
+    return max(pensum * PENSUM_PUFFER, float(PENSUM_MINDEST_MINUTEN))
+
+
+def datiertes_ziel_offen(db: Session) -> bool:
+    """Gibt es irgendeine Gewohnheit mit datiertem offenem Ziel (Hobby-Abend gilt)?"""
+    return any(z.pruefung is not None and z.habit_id for z in offen(db))
+
+
 def wochenbedarf_minuten(db: Session, habit_id: str, woche_start: date) -> float:
     """Was die Gewohnheit diese Woche zusaetzlich zu den verknuepften Serien braucht."""
     ziel = aktuelles(db, habit_id)
     if ziel is None:
         return 0.0
-    pensum = pensum_minuten(db, habit_id, ab=max(date.today(), woche_start))
+    pensum = pensum_geplant_minuten(db, habit_id, ab=max(date.today(), woche_start))
     von = datetime.combine(max(date.today(), woche_start), time.min)
     bis = datetime.combine(woche_start + timedelta(days=7), time.min)
     serien = _serien_minuten(db, ziel, von, bis)
@@ -216,6 +259,140 @@ def wochenbedarf_minuten(db: Session, habit_id: str, woche_start: date) -> float
     offen = sum(1 for i in range(7) if (woche_start + timedelta(days=i)) >= date.today()
                 and not fokus.ruht(db, habit_id, woche_start + timedelta(days=i)))
     return max(0.0, pensum * offen / 7 - serien)
+
+
+def pruefungsphase_sichern(db: Session) -> list[Fokusphase]:
+    """Je Gewohnheit mit datiertem Ziel eine Fokusphase bis zur naechsten Pruefung.
+
+    Legt an oder passt das Ende an, loescht nie und laesst nichts ruhen (gewohnheiten
+    und serien leer). Nur `fuell_gewohnheit` ist gesetzt, damit
+    `scheduler._freie_tage_fuellen` freie Tage zuerst mit Lernbloecken fuellt.
+    Schreibt per flush; der Aufrufer commitet. Gibt die betroffenen Phasen zurueck.
+
+    Bewusst kein `fokus.anlegen`: das plant den Zeitraum sofort neu, und diese
+    Funktion laeuft aus der Wochenplanung heraus.
+    """
+    from backend import fokus
+
+    heute = date.today()
+    letzte: dict[str, tuple[date, str]] = {}
+    for z in offen(db):
+        if z.pruefung is None or not z.habit_id or z.pruefung < heute:
+            continue
+        bisher = letzte.get(z.habit_id)
+        if bisher is None or z.pruefung < bisher[0]:
+            letzte[z.habit_id] = (z.pruefung, z.titel)
+    if not letzte:
+        return []
+    phasen = (db.query(Fokusphase)
+              .filter(Fokusphase.fuell_gewohnheit.in_(list(letzte)), Fokusphase.bis >= heute)
+              .order_by(Fokusphase.von).all())
+    je_habit: dict[str, Fokusphase] = {}
+    for p in phasen:
+        je_habit.setdefault(p.fuell_gewohnheit, p)
+    ergebnis = []
+    geaendert = False
+    for habit_id, (bis, titel) in letzte.items():
+        p = je_habit.get(habit_id)
+        if p is None:
+            p = Fokusphase(titel=f"{PRUEFUNGSPHASE_PRAEFIX}{titel}", von=heute, bis=bis,
+                           gewohnheiten="[]", serien="[]", gesetzte_exdates="{}",
+                           fuell_gewohnheit=habit_id)
+            db.add(p)
+            geaendert = True
+        elif p.bis != bis:
+            p.bis = bis
+            if p.titel.startswith(PRUEFUNGSPHASE_PRAEFIX):
+                p.titel = f"{PRUEFUNGSPHASE_PRAEFIX}{titel}"
+            geaendert = True
+        ergebnis.append(p)
+    if geaendert:
+        db.flush()
+        fokus.cache_leeren(db)
+    return ergebnis
+
+
+def lernstand_setzen(db: Session, sub: str, quelle: str, hinweise: list[dict]) -> int:
+    """Einschaetzung der Lernplattform je Kurs ablegen (`mandant_einstellungen`).
+
+    Ein Hinweis traegt `kennung` (Kurs), `reife_prozent`, optional
+    `bestehensgrenze`, `rest_minuten`, `grund`, `stand`. Ersetzt je Quelle und
+    Kurs, andere Quellen bleiben. Gibt die Zahl der abgelegten Kurse zurueck.
+    """
+    from backend.mandant_einstellungen import wert_lesen, wert_setzen
+
+    try:
+        bestand = json.loads(wert_lesen(db, sub, LERNSTAND_SCHLUESSEL) or "{}")
+    except ValueError:
+        bestand = {}
+    je_quelle = bestand.setdefault(quelle, {})
+    n = 0
+    for h in hinweise:
+        kennung = str(h.get("kennung") or "").strip()
+        if not kennung:
+            continue
+        je_quelle[kennung] = {
+            "reife_prozent": h.get("reife_prozent"),
+            "bestehensgrenze": h.get("bestehensgrenze"),
+            "rest_minuten": h.get("rest_minuten"),
+            "grund": h.get("grund"),
+            "stand": h.get("stand") or datetime.now().isoformat(timespec="minutes"),
+        }
+        n += 1
+    wert_setzen(db, sub, LERNSTAND_SCHLUESSEL, json.dumps(bestand))
+    _cache(db).pop("lernstand", None)
+    return n
+
+
+def lernstand_fuer(db: Session, habit_id: str | None) -> dict | None:
+    """Der Lernstand zur Gewohnheit ueber ihre Habit-Quellen (dienst, kennung).
+
+    Mehrere Kurse derselben Gewohnheit: der mit dem hoechsten Rest zaehlt, die
+    Reife ist der Mittelwert. Ohne Quelle oder ohne Hinweis None.
+    """
+    if not habit_id:
+        return None
+    from backend.mandant_einstellungen import wert_lesen
+    from backend.tenant import _session_sub
+
+    c = _cache(db)
+    if "lernstand" not in c:
+        try:
+            c["lernstand"] = json.loads(wert_lesen(db, _session_sub(db), LERNSTAND_SCHLUESSEL) or "{}")
+        except Exception:
+            c["lernstand"] = {}
+    bestand = c["lernstand"]
+    if not bestand:
+        return None
+    quellen = db.query(HabitQuelle).filter(HabitQuelle.habit_id == habit_id).all()
+    treffer = [(q.dienst, q.kennung, bestand.get(q.dienst, {}).get(q.kennung))
+               for q in quellen if bestand.get(q.dienst, {}).get(q.kennung)]
+    if not treffer:
+        return None
+    reifen = [t[2]["reife_prozent"] for t in treffer if t[2].get("reife_prozent") is not None]
+    reste = [t[2]["rest_minuten"] for t in treffer if t[2].get("rest_minuten") is not None]
+    return {
+        "quelle": treffer[0][0],
+        "kurse": [t[1] for t in treffer],
+        "reife_prozent": round(sum(reifen) / len(reifen)) if reifen else None,
+        "bestehensgrenze": treffer[0][2].get("bestehensgrenze"),
+        "rest_minuten": max(reste) if reste else None,
+        "grund": treffer[0][2].get("grund"),
+        "stand": max(t[2].get("stand") or "" for t in treffer) or None,
+    }
+
+
+def _lernstand_zeile(db: Session, z: Lernziel, r: dict) -> dict | None:
+    """Lernstand samt Bedarfsvorschlag fuer den Reiter: gelernt + geschaetzter Rest."""
+    stand = lernstand_fuer(db, z.habit_id)
+    if stand is None:
+        return None
+    if stand.get("rest_minuten") is not None:
+        stand["bedarf_vorschlag_stunden"] = round(
+            (r["gelernt_minuten"] + stand["rest_minuten"]) / 60 * 2) / 2
+    else:
+        stand["bedarf_vorschlag_stunden"] = None
+    return stand
 
 
 ERGEBNISSE = ("bestanden", "nicht_bestanden")
@@ -244,8 +421,13 @@ def _zeile(db: Session, z: Lernziel, bedarf: dict[str, float] | None,
         "gelernt_stunden": round(r["gelernt_minuten"] / 60, 1),
         "rest_stunden": round(r["rest_minuten"] / 60, 1),
         "pensum_stunden_woche": round(r["pensum_minuten"] / 60, 1),
+        # Was der Planer anstrebt (Puffer, Untergrenze), siehe pensum_geplant_minuten.
+        "pensum_geplant_stunden_woche": round(
+            (pensum_geplant_minuten(db, z.habit_id, bedarf=bedarf) if z.habit_id
+             else r["pensum_minuten"]) / 60, 1),
         # >1: das Pensum enthaelt fruehere Ziele derselben Gewohnheit (Kette).
         "kette": r["kette"],
+        "lernstand": _lernstand_zeile(db, z, r),
         "kapazitaet_stunden_woche": (round(kapazitaet_minuten_woche / 60, 1)
                                      if kapazitaet_minuten_woche is not None else None),
         "lerntage": r["lerntage"], "machbar": machbar, "fruehestens": fruehestens,
@@ -356,6 +538,9 @@ def anlegen(db: Session, titel: str, pruefung: date | None, stunden_bedarf: floa
     if pruefung is None and erinnerung_wochen:
         _erinnerung_anlegen(db, ziel, erinnerung_ab, erinnerung_wochen)
     db.add(ziel)
+    db.flush()
+    cache_leeren(db)
+    pruefungsphase_sichern(db)
     db.commit()
     cache_leeren(db)
     return ziel
@@ -404,6 +589,9 @@ def aendern(db: Session, ziel: Lernziel, **felder) -> Lernziel:
             ziel.ergebnis = None
     if ziel.erledigt:
         _erinnerung_beenden(db, ziel)
+    db.flush()
+    cache_leeren(db)
+    pruefungsphase_sichern(db)
     db.commit()
     cache_leeren(db)
     return ziel

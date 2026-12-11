@@ -383,6 +383,8 @@ def konflikt_vorschlag(d: KonfliktIn, db: Session = Depends(get_db)):
 def konflikt_loesen_route(d: LoesenIn, db: Session = Depends(get_db)):
     try:
         return konflikt_loesen.loesen(db, d.art, d.id, d.aktion, _wand(d.start), _wand(d.ende))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except LookupError as e:

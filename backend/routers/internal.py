@@ -4,6 +4,7 @@ Auth: Bearer-Token aus env (KG_INTERNAL_TOKEN). Sucht über Events (Titel,
 Beschreibung) und Todos (Titel), die beiden Inhaltsquellen, die KG-Cross-Source
 sinnvoll machen.
 """
+import hmac
 import os
 from datetime import datetime, timezone
 
@@ -26,7 +27,7 @@ def _check_token(authorization: str | None = Header(None)) -> None:
     expected = _expected_token()
     if not expected:
         raise HTTPException(status_code=403, detail="internal API disabled")
-    if authorization != f"Bearer {expected}":
+    if not hmac.compare_digest((authorization or "").encode("utf-8"), f"Bearer {expected}".encode("utf-8")):
         raise HTTPException(status_code=401, detail="invalid token")
 
 

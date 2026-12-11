@@ -1133,6 +1133,14 @@ def get_dashboard(db: Session = Depends(get_db)):
 
 @app.get("/health")
 def health():
+    # Fragt die Datenbank: ein gesperrtes oder kaputtes SQLite gab sonst "ok",
+    # waehrend /api/day-type/today mit 500 antwortete (Durchsicht 112).
+    try:
+        with engine.connect() as verbindung:
+            verbindung.execute(text("SELECT 1"))
+    except Exception:
+        logging.getLogger(__name__).exception("health: Datenbank nicht erreichbar")
+        return JSONResponse({"status": "db"}, status_code=503)
     return {"status": "ok"}
 
 

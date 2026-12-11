@@ -81,7 +81,7 @@ class LernzielTest(Grundlage):
         r = lernziele.rechnung(self.db, z, ab=MO)
         self.assertAlmostEqual(r["pensum_minuten"], 50 * 60 / 10, delta=1)
         bedarf = lernziele.wochenbedarf_minuten(self.db, h.id, MO)
-        self.assertAlmostEqual(bedarf, 300 - 60, delta=1, msg="Serie (1 h) zaehlt mit")
+        self.assertAlmostEqual(bedarf, 600 - 60, delta=1, msg="Serie (1 h) zaehlt mit")
         self.assertEqual(budget.vorrang(self.db, h), budget.VORRANG_LERNZIEL)
         termin = self.db.get(Event, z.termin_id)
         self.assertTrue(termin.all_day)
@@ -249,7 +249,8 @@ class BudgetTest(Grundlage):
         self.assertGreater(w["zuteilung"][lern.id], 0)
         self.assertAlmostEqual(w["zuteilung"][sport.id], 120, delta=1)
         self.assertLess(w["zuteilung"][rest.id], 200 * 60)
-        self.assertIn("rest_gekuerzt", w["warnungen"])
+        self.assertIn("hobby_abend", w["warnungen"])
+        self.assertLessEqual(w["zuteilung"][rest.id], budget.HOBBY_ABEND_MINUTEN + 1)
 
     def test_fenster_ist_ganze_freie_zeit_arbeit_belegt(self):
         self.termin("Arbeit", um(MO, 7), um(MO, 15, 45), calendar_id=DAYTYPE_CALENDARS["arbeit"])
@@ -268,6 +269,15 @@ class BudgetTest(Grundlage):
 
 
 class KonfliktLoesenTest(Grundlage):
+    def test_tagestyp_eintraege_sind_gesperrt(self):
+        # Durchsicht 112: dieser Weg umging den Schreibschutz von /api/events.
+        arbeit = self.termin("Arbeit", um(MO, 6), um(MO, 14), calendar_id=DAYTYPE_CALENDARS["arbeit"])
+        for aktion in ("loeschen", "verschieben"):
+            with self.assertRaises(PermissionError):
+                konflikt_loesen.loesen(self.db, "termin", arbeit.id, aktion, um(MO, 15), um(MO, 16))
+        self.db.refresh(arbeit)
+        self.assertEqual(arbeit.start, um(MO, 6))
+
     def test_flexibles_serienvorkommen_weicht_und_wird_verschoben(self):
         serie = self.termin("TryHackMe", um(MO - timedelta(weeks=1), 17), um(MO - timedelta(weeks=1), 18, 30),
                             recurrence_rule="FREQ=WEEKLY;BYDAY=MO", activity_type="lernen")
@@ -483,3 +493,199 @@ class KeineKruemelUndKeineVergangenheitTest(Grundlage):
         self.db.info["_fuellgrad_probe"] = 0
         schedule_week(self.db, MO)
         self.assertEqual(len(self.sitzungen(h)), 1)
+
+
+class LernenMehrTest(Grundlage):
+    """Mehr Lernen in der freien Zeit (Owner 2026-12-07): Puffer und Untergrenze,
+    Hobby-Abend, Pruefungsphase, Lernstand aus der Lernplattform."""
+
+    def test_pensum_geplant_mit_puffer_und_untergrenze(self):
+        h = self.habit("CompTIA")
+        lernziele.anlegen(self.db, "A+ Core 1", MO + timedelta(weeks=10), 50, h.id, [], termin=False)
+        r = lernziele.rechnung(self.db, lernziele.offen(self.db, h.id)[0], ab=MO)
+        self.assertAlmostEqual(r["pensum_minuten"], 300, delta=5)
+        # 300 x 1,2 = 360 liegt unter der Untergrenze: geplant werden 10 h.
+        self.assertAlmostEqual(lernziele.pensum_geplant_minuten(self.db, h.id, ab=MO), 600, delta=1)
+        self.assertAlmostEqual(lernziele.wochenbedarf_minuten(self.db, h.id, MO), 600, delta=1)
+        zeile = lernziele.plan(self.db)[0]
+        # plan() rechnet ab heute, also ueber mehr Wochen: das Pensum ist kleiner,
+        # geplant wird trotzdem die Untergrenze.
+        self.assertLess(zeile["pensum_stunden_woche"], 10.0)
+        self.assertEqual(zeile["pensum_geplant_stunden_woche"], 10.0)
+
+    def test_grosses_pensum_bekommt_zwanzig_prozent_puffer(self):
+        h = self.habit("CompTIA")
+        lernziele.anlegen(self.db, "A+", MO + timedelta(weeks=10), 200, h.id, [], termin=False)
+        geplant = lernziele.pensum_geplant_minuten(self.db, h.id, ab=MO)
+        self.assertAlmostEqual(geplant, 1200 * 1.2, delta=10)
+
+    def test_termin_folgt_bleibt_beim_eigenen_pensum(self):
+        h = self.habit("Praxis")
+        lernziele.anlegen(self.db, "Praktische", None, 40, h.id, [], wochen_stunden=5, erinnerung_wochen=None)
+        self.assertAlmostEqual(lernziele.pensum_geplant_minuten(self.db, h.id, ab=MO), 300, delta=1)
+        self.assertFalse(lernziele.datiertes_ziel_offen(self.db))
+
+    def test_fertig_gelerntes_ziel_plant_nichts(self):
+        h = self.habit("CompTIA")
+        lernziele.anlegen(self.db, "A+", MO + timedelta(weeks=10), 10, h.id, [], stunden_vorher=10, termin=False)
+        self.assertEqual(lernziele.pensum_geplant_minuten(self.db, h.id, ab=MO), 0)
+
+    def test_hobby_abend_deckelt_die_uebrigen_und_legt_sie_auf_einen_tag(self):
+        lern = self.habit("CompTIA", stunden=2)
+        self.habit("Laufen", stunden=3, dauer=45, category="sport")
+        film = self.habit("Filmabend", stunden=4, dauer=120, category="hobby")
+        schach = self.habit("Schach", stunden=3, dauer=60, category="hobby")
+        lernziele.anlegen(self.db, "A+", MO + timedelta(weeks=10), 50, lern.id, [], termin=False)
+        w = budget.woche(self.db, MO)
+        rest = sum(w["zuteilung"][h] for h in (film.id, schach.id))
+        self.assertLessEqual(rest, budget.HOBBY_ABEND_MINUTEN + 1)
+        self.assertIn("hobby_abend", w["warnungen"])
+        abend = budget.hobby_abend_tag(self.db, MO)
+        self.assertIsNotNone(abend)
+        self.assertIn(abend.weekday(), (5, 6), "ohne Arbeitstage ist das Wochenende der freie Tag")
+        self.db.info["_fuellgrad_probe"] = 0
+        schedule_week(self.db, MO)
+        tage = {s.start.date() for h in (film, schach) for s in self.sitzungen(h)}
+        self.assertTrue(tage, "der Hobby-Abend findet statt")
+        self.assertEqual(tage, {abend}, "alle Hobby-Sitzungen liegen am Hobby-Abend")
+
+    def test_ohne_datiertes_ziel_kein_hobby_abend(self):
+        self.habit("Filmabend", stunden=4, dauer=120, category="hobby")
+        self.habit("Schach", stunden=3, dauer=60, category="hobby")
+        w = budget.woche(self.db, MO)
+        self.assertNotIn("hobby_abend", w["warnungen"])
+        self.assertIsNone(budget.hobby_abend_tag(self.db, MO))
+
+    def test_pruefungsphase_wird_angelegt_und_waechst_mit_dem_termin(self):
+        from backend.models import Fokusphase
+        h = self.habit("CompTIA")
+        heute = date.today()
+        z = lernziele.anlegen(self.db, "A+ Core 1", heute + timedelta(weeks=8), 50, h.id, [], termin=False)
+        phasen = self.db.query(Fokusphase).filter(Fokusphase.fuell_gewohnheit == h.id).all()
+        self.assertEqual(len(phasen), 1)
+        p = phasen[0]
+        self.assertEqual((p.von, p.bis), (heute, heute + timedelta(weeks=8)))
+        self.assertTrue(p.titel.startswith(lernziele.PRUEFUNGSPHASE_PRAEFIX))
+        self.assertEqual(json.loads(p.gewohnheiten), [], "nichts ruht")
+        self.assertEqual(fokus.fuell_gewohnheit(self.db, heute + timedelta(days=3)), h.id)
+        # Zweites Ziel der Kette spaeter: die Phase bleibt bei der NAECHSTEN Pruefung,
+        # es entsteht keine zweite.
+        z2 = lernziele.anlegen(self.db, "A+ Core 2", heute + timedelta(weeks=9), 50, h.id, [], termin=False)
+        lernziele.pruefungsphase_sichern(self.db)
+        phasen = self.db.query(Fokusphase).filter(Fokusphase.fuell_gewohnheit == h.id).all()
+        self.assertEqual(len(phasen), 1)
+        self.assertEqual(phasen[0].bis, heute + timedelta(weeks=8))
+        # Termin verschoben: die Phase folgt dem naechsten Termin, in beide Richtungen.
+        lernziele.aendern(self.db, z, pruefung=heute + timedelta(weeks=12))
+        self.assertEqual(phasen[0].bis, heute + timedelta(weeks=9), "jetzt ist Core 2 die naechste")
+        self.assertIn("Core 2", phasen[0].titel)
+        lernziele.aendern(self.db, z, pruefung=heute + timedelta(weeks=6))
+        self.assertEqual(phasen[0].bis, heute + timedelta(weeks=6))
+        # Bestanden: die folgende Pruefung rueckt nach.
+        lernziele.aendern(self.db, z, ergebnis="bestanden")
+        self.assertEqual(phasen[0].bis, z2.pruefung)
+
+    def test_ohne_datiertes_ziel_keine_pruefungsphase(self):
+        from backend.models import Fokusphase
+        h = self.habit("Praxis")
+        lernziele.anlegen(self.db, "Praktische", None, 40, h.id, [], wochen_stunden=5, erinnerung_wochen=None)
+        self.assertEqual(lernziele.pruefungsphase_sichern(self.db), [])
+        self.assertEqual(self.db.query(Fokusphase).count(), 0)
+
+    def test_lernstand_landet_ueber_die_quelle_am_ziel(self):
+        from backend.models import HabitQuelle
+        from backend.tenant import _session_sub
+        h = self.habit("CompTIA")
+        self.db.add(HabitQuelle(habit_id=h.id, dienst="lernstufe", kennung="comptia-aplus"))
+        self.db.commit()
+        lernziele.anlegen(self.db, "A+", MO + timedelta(weeks=10), 50, h.id, [], stunden_vorher=20, termin=False)
+        self.assertIsNone(lernziele.plan(self.db)[0]["lernstand"])
+        n = lernziele.lernstand_setzen(self.db, _session_sub(self.db), "lernstufe", [
+            {"kennung": "comptia-aplus", "reife_prozent": 40, "bestehensgrenze": 70,
+             "rest_minuten": 600, "grund": "vorschlag", "stand": "2026-12-07T18:00"},
+            {"kennung": "ihk-wiso", "reife_prozent": 90, "rest_minuten": 0},
+        ])
+        self.assertEqual(n, 2)
+        stand = lernziele.plan(self.db)[0]["lernstand"]
+        self.assertEqual(stand["reife_prozent"], 40)
+        self.assertEqual(stand["kurse"], ["comptia-aplus"])
+        self.assertEqual(stand["rest_minuten"], 600)
+        # Vorschlag = schon gelernt (20 h vorher) + geschaetzter Rest (10 h).
+        self.assertEqual(stand["bedarf_vorschlag_stunden"], 30.0)
+        # Der Bedarf selbst bleibt unangetastet: uebernommen wird nur per Knopf.
+        self.assertEqual(lernziele.plan(self.db)[0]["stunden_bedarf"], 50)
+        # Ohne Quelle am Ziel kein Stand.
+        g = self.habit("Netzwerk")
+        lernziele.anlegen(self.db, "Network+", MO + timedelta(weeks=20), 50, g.id, [], termin=False)
+        zeile = next(z for z in lernziele.plan(self.db) if z["titel"] == "Network+")
+        self.assertIsNone(zeile["lernstand"])
+
+
+class VerpasstTest(Grundlage):
+    """Block auf eine abgelaufene, wohl nicht gemachte Sitzung gezogen (Owner 2026-12-08)."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        from backend import handzeit
+        uhr = mock.patch.object(handzeit, "jetzt", return_value=um(MO, 21))
+        uhr.start()
+        self.addCleanup(uhr.stop)
+
+    def _sitzung(self, habit, s, e, status="pending"):
+        sitzung = HabitSession(habit_id=habit.id, start=s, end=e, status=status, week_iso="2027-W10")
+        self.db.add(sitzung)
+        self.db.commit()
+        return sitzung
+
+    def _video(self, s, minuten):
+        from backend.models import ZeitIst
+        self.db.add(ZeitIst(date=s.date(), start=s, end=s + timedelta(minutes=minuten), art="handy",
+                            titel="Video-Apps", quelle="handy", extern_id=f"v@{s.isoformat()}",
+                            taetigkeit="kategorie:video"))
+        self.db.commit()
+
+    def _paar(self):
+        return konflikte.bereich(self.db, MO, MO)[0]
+
+    def test_abgelaufene_sitzung_mit_video_bekommt_den_weg_verpasst_vorn(self):
+        lesen = self.habit("Lesen", category="lesen")
+        sitzung = self._sitzung(lesen, um(MO, 17), um(MO, 18))
+        self._video(um(MO, 17), 60)
+        self.termin("Videospiel", um(MO, 17), um(MO, 18), activity_type="hobby")
+        paar = self._paar()
+        wege = konflikt_loesen.wege(self.db, paar["a"], paar["b"])
+        self.assertEqual(wege[0]["aktion"], "verpasst")
+        self.assertEqual(wege[0]["ziel"]["id"], sitzung.id)
+        self.assertEqual(wege[0]["wahrscheinlichkeit"], 0.0)
+        self.assertIn("Video-Apps 60 min", wege[0]["grund"])
+        self.assertEqual(wege[0]["text"], "„Lesen“ als verpasst werten, „Videospiel“ übernimmt die Zeit")
+        self.assertEqual([w["aktion"] for w in wege].count("verpasst"), 1)
+
+        konflikt_loesen.loesen(self.db, "sitzung", sitzung.id, "verpasst")
+        self.db.refresh(sitzung)
+        self.assertEqual(sitzung.status, "missed")
+        from backend.models import ZeitRueckfrage
+        frage = self.db.query(ZeitRueckfrage).filter(ZeitRueckfrage.session_id == sitzung.id).one()
+        self.assertEqual((frage.antwort, frage.wahrscheinlichkeit), ("nein", 0.0))
+        self.assertEqual(konflikte.bereich(self.db, MO, MO), [])
+
+    def test_ohne_handydaten_oder_kuenftig_kein_weg_verpasst(self):
+        lesen = self.habit("Lesen", category="lesen")
+        # Abgelaufen, aber Handy aus: 0.5, keine Aussage.
+        self._sitzung(lesen, um(MO, 17), um(MO, 18))
+        self.termin("Videospiel", um(MO, 17), um(MO, 18), activity_type="hobby")
+        paar = self._paar()
+        aktionen = [w["aktion"] for w in konflikt_loesen.wege(self.db, paar["a"], paar["b"])]
+        self.assertNotIn("verpasst", aktionen)
+        # Kuenftig, selbst mit Video daneben.
+        self._sitzung(lesen, um(MO, 22), um(MO, 23))
+        self._video(um(MO, 22), 60)
+        self.termin("Serie", um(MO, 22), um(MO, 23), activity_type="hobby")
+        spaet = konflikte.bereich(self.db, MO, MO)[-1]
+        self.assertNotIn("verpasst", [w["aktion"] for w in konflikt_loesen.wege(self.db, spaet["a"], spaet["b"])])
+
+    def test_verpasst_gilt_nur_fuer_sitzungen(self):
+        t = self.termin("Arzt", um(MO, 9), um(MO, 10))
+        with self.assertRaises(ValueError):
+            konflikt_loesen.loesen(self.db, "termin", t.id, "verpasst")

@@ -377,9 +377,27 @@ class ZeitIstEingang(BaseModel):
     kalorien: int | None = Field(default=None, ge=0)
 
 
+class LernstandEingang(BaseModel):
+    """Einschaetzung einer Lernplattform zu einem Kurs (Owner 2026-12-07).
+
+    Kommt mit den Lernminuten im selben Aufruf (gleicher Melder-Token, gleiche
+    Quelle). Der Kalender zeigt sie neben dem eingetragenen Bedarf des
+    Lernziels; uebernommen wird nur per Knopf, nie von selbst.
+    """
+
+    quelle: str = Field(..., min_length=1, max_length=30)
+    kennung: str = Field(..., min_length=1, max_length=100)
+    reife_prozent: float | None = Field(default=None, ge=0, le=100)
+    bestehensgrenze: float | None = Field(default=None, ge=0, le=100)
+    rest_minuten: int | None = Field(default=None, ge=0, le=100000)
+    grund: str | None = Field(default=None, max_length=30)
+    stand: datetime | None = None
+
+
 @ingest_router.post("/ingest")
 def zeit_aufnehmen(
     eintraege: list[ZeitIstEingang] = Body(..., embed=True),
+    hinweise: list[LernstandEingang] | None = Body(default=None, embed=True),
     x_zeit_token: str | None = Header(default=None, alias="X-Zeit-Token"),
     db: Session = Depends(get_db),
 ):
@@ -413,13 +431,28 @@ def zeit_aufnehmen(
     # abgelehnt" sähe in beiden Fällen wie ein Datenproblem aus und nicht wie eines
     # mit den Rechten. Die Teilannahme in `stapel_aufnehmen` gilt für unbrauchbare
     # Eingaben, nicht für unerlaubte.
-    for quelle in {e.quelle for e in eintraege}:
+    hinweise = hinweise or []
+    if len(hinweise) > 50:
+        raise HTTPException(status_code=413, detail="Mehr als 50 Hinweise auf einmal")
+    for quelle in {e.quelle for e in eintraege} | {h.quelle for h in hinweise}:
         if not pruefe_token(x_zeit_token, quelle):
             raise HTTPException(
                 status_code=401,
                 detail=f"Token fehlt oder gilt nicht fuer die Quelle '{quelle}'",
             )
     try:
-        return stapel_aufnehmen(db, [e.model_dump() for e in eintraege])
+        ergebnis = stapel_aufnehmen(db, [e.model_dump() for e in eintraege])
+        if hinweise:
+            from backend import lernziele
+            from backend.tenant import _session_sub
+
+            sub = _session_sub(db)
+            n = 0
+            for quelle in {h.quelle for h in hinweise}:
+                n += lernziele.lernstand_setzen(
+                    db, sub, quelle,
+                    [h.model_dump(mode="json") for h in hinweise if h.quelle == quelle])
+            ergebnis["hinweise"] = n
+        return ergebnis
     except IngestFehler as problem:
         raise HTTPException(status_code=400, detail=str(problem))

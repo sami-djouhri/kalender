@@ -101,10 +101,10 @@ def mandant_fuer_feed_token(db: Session, token: str) -> str | None:
     if not token:
         return None
     global_zeile = db.query(Setting).filter(Setting.key == FEED_TOKEN).first()
-    if global_zeile and hmac.compare_digest(token, global_zeile.value):
+    if global_zeile and hmac.compare_digest(token.encode("utf-8"), global_zeile.value.encode("utf-8")):
         return app_settings.DEFAULT_OWNER_SUB
 
     for zeile in db.query(MandantEinstellung).filter(MandantEinstellung.key == FEED_TOKEN).all():
-        if hmac.compare_digest(token, zeile.value):
+        if hmac.compare_digest(token.encode("utf-8"), zeile.value.encode("utf-8")):
             return zeile.owner_sub
     return None

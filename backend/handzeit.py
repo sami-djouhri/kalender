@@ -377,3 +377,52 @@ def nachtragen(db: Session, *, habit_id: str, start, ende, titel: str | None = N
         scheduler.reschedule_week(db, beginn.date())
         db.commit()
     return {"minuten": ergebnis["minuten"], "sitzung_id": sitzung.id}
+
+
+def einplanen(db: Session, *, habit_id: str, start, ende) -> dict:
+    """Eine Gewohnheit in eine freie Luecke legen (App seit 0.40.0, „Luecke nutzen").
+
+    Owner 09.12.: freie Zeit in der Woche soll sich mit einem Tipp fuellen lassen.
+    Die Sitzung entsteht angenommen und festgehalten (`pinned`), danach plant der
+    Planer die Woche neu: was er fuer spaeter vorgesehen hatte, kuerzt er um diese
+    Zeit. Damit ist die Luecke ein Vorziehen, kein Zuschlag, solange das Wochenziel
+    noch offen ist.
+
+    Nur in die Zukunft (fuenf Minuten Spiel fuer die Uhr der App) und nicht auf
+    eine andere aktive Sitzung: zwei Gewohnheiten zur selben Zeit kann niemand
+    abhaken. Termine prueft der Dienst hier nicht, die App bietet nur Luecken an.
+    """
+    from backend import scheduler
+
+    habit = db.query(Habit).filter(Habit.id == habit_id).first()
+    if habit is None:
+        raise LookupError("Gewohnheit nicht gefunden")
+    beginn = als_wanduhr(_als_zeitpunkt(start, "start"))
+    schluss = als_wanduhr(_als_zeitpunkt(ende, "ende"))
+    if schluss <= beginn:
+        raise IngestFehler("'ende' muss nach 'start' liegen")
+    if beginn < jetzt() - timedelta(minutes=5):
+        raise IngestFehler("Was schon begonnen hat, laesst sich nicht einplanen")
+    if schluss - beginn > timedelta(hours=4):
+        raise IngestFehler("Hoechstens 4 Stunden am Stueck")
+    belegt = (
+        db.query(HabitSession)
+        .filter(
+            HabitSession.status.in_(("pending", "accepted")),
+            HabitSession.start < schluss,
+            HabitSession.end > beginn,
+        )
+        .first()
+    )
+    if belegt is not None:
+        raise IngestFehler("Dort liegt schon eine Sitzung")
+    sitzung = HabitSession(
+        habit_id=habit.id, start=beginn, end=schluss, status="accepted",
+        week_iso=scheduler._week_iso_str(beginn.date()), pinned=True,
+    )
+    db.add(sitzung)
+    db.flush()
+    scheduler.reschedule_week(db, beginn.date())
+    db.commit()
+    return {"sitzung_id": sitzung.id, "start": beginn.isoformat(timespec="minutes"),
+            "ende": schluss.isoformat(timespec="minutes")}

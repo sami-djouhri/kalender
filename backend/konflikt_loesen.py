@@ -22,8 +22,11 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from backend.models import Event, HabitSession
-from backend.system_calendars import WEGE_CALENDAR_ID
+from backend.models import Event, HabitSession, Papierkorb, ZeitRueckfrage
+from backend import papierkorb_mechanik as korb
+from backend.system_calendars import DAYTYPE_CALENDARS, GENERATED_CALENDAR_IDS, WEGE_CALENDAR_ID
+
+_GESPERRT = GENERATED_CALENDAR_IDS | set(DAYTYPE_CALENDARS.values())
 
 
 def _basis(id_: str) -> str:
@@ -120,6 +123,28 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat(timespec="minutes")
 
 
+VERPASST_UNTER = 0.5
+
+
+def wohl_verpasst(db: Session, sitzungs_id: str) -> dict | None:
+    """Die Schaetzung, wenn die Sitzung vorbei, noch offen und wohl nicht gemacht ist.
+
+    Sonst `None`: laufende oder kuenftige Sitzungen, schon abgehakte, und solche
+    ohne Handy-Daten (Handy aus ergibt 0.5 und damit keine Aussage).
+    """
+    from backend import handzeit, rueckfragen
+
+    s = db.get(HabitSession, sitzungs_id)
+    if s is None or s.status not in ("pending", "accepted"):
+        return None
+    if s.end.replace(tzinfo=None) > handzeit.jetzt().replace(tzinfo=None):
+        return None
+    schaetzung = rueckfragen.schaetzung_fuer(db, s)
+    if schaetzung is None or schaetzung["wahrscheinlichkeit"] >= VERPASST_UNTER:
+        return None
+    return schaetzung
+
+
 def wege(db: Session, a: dict, b: dict) -> list[dict]:
     """Konkrete Handgriffe fuer ein ueberlappendes Paar, Ziel ausdruecklich benannt.
 
@@ -165,6 +190,17 @@ def wege(db: Session, a: dict, b: dict) -> list[dict]:
     w = weichender(db, a, b)
     if w is not None:
         liste.sort(key=lambda x: 0 if x["ziel"]["id"] == w["id"] else 1)
+
+    for e, anderer in ((erster, zweiter), (zweiter, erster)):
+        if e["art"] != "sitzung":
+            continue
+        schaetzung = wohl_verpasst(db, e["id"])
+        if schaetzung is None:
+            continue
+        liste.insert(0, {"aktion": "verpasst", "ziel": _ziel(e),
+                         "wahrscheinlichkeit": schaetzung["wahrscheinlichkeit"],
+                         "grund": schaetzung["grund"],
+                         "text": f"„{e['titel']}“ als verpasst werten, „{anderer['titel']}“ übernimmt die Zeit"})
     return liste
 
 
@@ -181,7 +217,7 @@ def vorschlag(db: Session, a: dict, b: dict) -> dict:
     return {"weicht": w, "optionen": optionen, "wege": wege(db, a, b)}
 
 
-AKTIONEN = ("verschieben", "aussetzen", "kuerzen", "loeschen")
+AKTIONEN = ("verschieben", "aussetzen", "kuerzen", "loeschen", "verpasst")
 
 
 def _neue_grenzen(aktion: str, alt_start: datetime, alt_ende: datetime,
@@ -207,7 +243,9 @@ def loesen(db: Session, art: str, id_: str, aktion: str,
     from backend.wege import weg_entfernen
 
     if aktion not in AKTIONEN:
-        raise ValueError("aktion muss verschieben, aussetzen, kuerzen oder loeschen sein")
+        raise ValueError("aktion muss verschieben, aussetzen, kuerzen, loeschen oder verpasst sein")
+    if aktion == "verpasst" and art != "sitzung":
+        raise ValueError("verpasst gilt nur fuer Sitzungen")
     betroffen: set[date] = set()
 
     if art == "sitzung":
@@ -215,7 +253,13 @@ def loesen(db: Session, art: str, id_: str, aktion: str,
         if s is None:
             raise LookupError("Sitzung nicht gefunden")
         betroffen.add(s.start.date())
-        if aktion in ("aussetzen", "loeschen"):
+        if aktion == "verpasst":
+            schaetzung = wohl_verpasst(db, s.id)
+            s.status = "missed"
+            if db.query(ZeitRueckfrage).filter(ZeitRueckfrage.session_id == s.id).first() is None:
+                db.add(ZeitRueckfrage(session_id=s.id, habit_id=s.habit_id, antwort="nein", minuten=None,
+                                      wahrscheinlichkeit=schaetzung["wahrscheinlichkeit"] if schaetzung else 0.0))
+        elif aktion in ("aussetzen", "loeschen"):
             s.status = "dismissed"
         else:
             neu_start, neu_ende = _neue_grenzen(aktion, s.start.replace(tzinfo=None),
@@ -228,6 +272,8 @@ def loesen(db: Session, art: str, id_: str, aktion: str,
         basis = db.get(Event, _basis(id_))
         if basis is None:
             raise LookupError("Termin nicht gefunden")
+        if basis.calendar_id in _GESPERRT:
+            raise PermissionError("Feiertage, Tagestypen und erzeugte Eintraege werden hier nicht geaendert")
         if _ist_vorkommen(db, id_):
             datum = id_.split("::")[1][:10]
             alt = [x for x in (basis.recurrence_exdates or "").split(",") if x]
@@ -251,6 +297,10 @@ def loesen(db: Session, art: str, id_: str, aktion: str,
                 raise ValueError("Ein Einzeltermin wird verschoben oder geloescht, nicht ausgesetzt")
             betroffen.add(basis.start.date())
             if aktion == "loeschen":
+                # In den Papierkorb wie DELETE /api/events (30 Tage zurueckholbar).
+                if basis.owner_sub:
+                    korb.ablegen(db, Papierkorb, owner_sub=basis.owner_sub, art="termin", alte_id=basis.id,
+                                 titel=basis.title, daten={"zeile": korb.zeile_als_dict(basis)})
                 weg_entfernen(db, basis.id)
                 db.delete(basis)
             else:

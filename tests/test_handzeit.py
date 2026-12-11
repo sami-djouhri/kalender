@@ -293,6 +293,34 @@ class HandzeitTest(unittest.TestCase):
         with SessionLocal() as db:
             self.assertEqual(db.query(HabitSession).filter(HabitSession.status == "completed").count(), 0)
 
+    def test_einplanen_legt_angenommene_festgehaltene_sitzung(self):
+        habit_id, _, _ = self._habit_mit_sitzung(vor_stunden=30)
+        beginn = (self.jetzt + timedelta(hours=3)).replace(second=0, microsecond=0)
+        r = self._post("/api/zeit/einplanen", {
+            "habit_id": habit_id, "start": _iso(beginn), "ende": _iso(beginn + timedelta(minutes=45)),
+        })
+        self.assertEqual(r.status_code, 201, r.text)
+        with SessionLocal() as db:
+            s = db.get(HabitSession, r.json()["sitzung_id"])
+            self.assertEqual(s.status, "accepted")
+            self.assertTrue(s.pinned)
+            self.assertEqual(s.start.replace(tzinfo=None), beginn.replace(tzinfo=None))
+
+    def test_einplanen_nicht_in_die_vergangenheit_und_nicht_auf_eine_sitzung(self):
+        habit_id, _, belegt = self._habit_mit_sitzung(vor_stunden=-5, status="accepted")
+        for start, ende in (
+            (self.jetzt - timedelta(hours=2), self.jetzt - timedelta(hours=1)),
+            (belegt + timedelta(minutes=10), belegt + timedelta(minutes=40)),
+            (self.jetzt + timedelta(hours=8), self.jetzt + timedelta(hours=7)),
+        ):
+            r = self._post("/api/zeit/einplanen", {"habit_id": habit_id, "start": _iso(start), "ende": _iso(ende)})
+            self.assertEqual(r.status_code, 422, r.text)
+        r = self._post("/api/zeit/einplanen", {
+            "habit_id": "gibt-es-nicht", "start": _iso(self.jetzt + timedelta(hours=9)),
+            "ende": _iso(self.jetzt + timedelta(hours=10)),
+        })
+        self.assertEqual(r.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

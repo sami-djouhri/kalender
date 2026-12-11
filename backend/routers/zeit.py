@@ -104,6 +104,21 @@ def nachtragen(data: Nachtrag, db: Session = Depends(get_db)):
         _fehler(exc)
 
 
+class Einplanen(BaseModel):
+    habit_id: str = Field(..., min_length=1, max_length=36)
+    start: str
+    ende: str
+
+
+@router.post("/einplanen", status_code=201)
+def einplanen(data: Einplanen, db: Session = Depends(get_db)):
+    """Gewohnheit in eine freie Luecke legen (`handzeit.einplanen`, seit 2026-12-09)."""
+    try:
+        return handzeit.einplanen(db, habit_id=data.habit_id, start=data.start, ende=data.ende)
+    except (IngestFehler, LookupError) as exc:
+        _fehler(exc)
+
+
 @router.get("/belege")
 def belege(
     von: date_type = Query(...),

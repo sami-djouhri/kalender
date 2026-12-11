@@ -1027,6 +1027,11 @@ def _schedule_simple_habit(
             continue
         available_days.append(day)
 
+    if budget.vorrang(db, habit) == budget.VORRANG_REST:
+        abend = budget.hobby_abend_tag(db, week_start)
+        if abend is not None and abend in available_days:
+            available_days = [abend]
+
     if not available_days:
         return 0
 
@@ -1158,6 +1163,8 @@ def _freie_tage_fuellen(
                 HabitSession.start < (tag_beginn + timedelta(days=1)).replace(tzinfo=None),
                 HabitSession.status.notin_(["dismissed", "missed"])).all())
         andere = [h for h in reihenfolge if h is not lern and h.id not in schon_da]
+        if budget.hobby_abend_tag(db, week_start) is not None:
+            andere = [h for h in andere if budget.vorrang(db, h) != budget.VORRANG_REST]
         while True:
             gelegt = False
             if lern is not None and offen >= 30 and gelernt < FUELL_LERNEN_MAX_TAG - 29:
@@ -1327,6 +1334,7 @@ def schedule_week(db: Session, week_start: date, festschreiben: bool = True) -> 
     fokus.cache_leeren(db)
     budget.cache_leeren(db)
     lernziele.cache_leeren(db)
+    lernziele.pruefungsphase_sichern(db)
 
     habits = db.query(Habit).filter(Habit.active == True).all()
     if not habits:

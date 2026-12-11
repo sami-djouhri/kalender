@@ -203,6 +203,19 @@ class SteuerdatenSchutzTest(unittest.TestCase):
             "frei",
         )
 
+    def test_set_external_wiederholt_schaltet_nicht_um(self):
+        """Ein Fremdsystem wiederholt nach einer Zeitueberschreitung; die zweite
+        Anfrage darf den Tag nicht auf frei schalten (Durchsicht 112)."""
+        tag = "2026-11-19"
+        for _ in range(2):
+            antwort = self.client.post("/api/day-type/set-external",
+                                       params={"date": tag, "type": "arbeit", "token": self.token})
+            self.assertEqual(antwort.json()["type"], "arbeit")
+        self.assertEqual(
+            self.client.get("/api/day-type", params={"date": tag, "token": self.token}).json()["type"],
+            "arbeit",
+        )
+
     def test_halber_urlaubstag_bleibt_unterscheidbar(self):
         tag = "2026-11-18"
         self.client.post("/api/day-type/set",

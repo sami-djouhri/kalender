@@ -523,6 +523,32 @@ class MelderTokenTest(unittest.TestCase):
         antwort = self.client.post("/api/zeit/ingest", json={"eintraege": []}, headers=kopf)
         self.assertEqual(antwort.status_code, 200, antwort.text)
 
+    def test_hinweise_landen_als_lernstand_und_brauchen_den_token_ihrer_quelle(self):
+        """Lernstand der Lernplattform (Owner 2026-12-07) kommt mit den Minuten."""
+        from backend.mandant_einstellungen import wert_lesen
+        from backend.config import settings as einstellungen
+        import json as _json
+        kopf = {"X-Zeit-Token": "geheim-schach"}
+        antwort = self.client.post("/api/zeit/ingest", headers=kopf, json={
+            "eintraege": [],
+            "hinweise": [{"quelle": "schach", "kennung": "eroeffnung", "reife_prozent": 55,
+                          "rest_minuten": 120, "grund": "vorschlag"}],
+        })
+        self.assertEqual(antwort.status_code, 200, antwort.text)
+        self.assertEqual(antwort.json()["hinweise"], 1)
+        db = SessionLocal()
+        try:
+            stand = _json.loads(wert_lesen(db, einstellungen.DEFAULT_OWNER_SUB, "lernstand"))
+            self.assertEqual(stand["schach"]["eroeffnung"]["rest_minuten"], 120)
+        finally:
+            db.close()
+        # Fremde Quelle im Hinweis: der ganze Aufruf wird abgelehnt.
+        antwort = self.client.post("/api/zeit/ingest", headers=kopf, json={
+            "eintraege": [],
+            "hinweise": [{"quelle": "laptop", "kennung": "x", "reife_prozent": 1}],
+        })
+        self.assertEqual(antwort.status_code, 401)
+
     def test_taetigkeit_und_stand_landen_in_der_zeile(self):
         self._senden("geheim-laptop", ["laptop"])
         db = SessionLocal()

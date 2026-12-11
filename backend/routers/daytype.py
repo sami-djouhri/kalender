@@ -302,6 +302,7 @@ def _ereignis_loeschen(db: Session, ereignis: Event) -> None:
 
 def _tagestyp_setzen(
     db: Session, day: date, dtype: str, half: bool = False, zeiten: tuple | None = None,
+    umschalten_erlaubt: bool = True,
 ) -> str:
     """Setzt den Tagestyp eines Tages und stellt sicher, dass er eindeutig bleibt.
 
@@ -326,7 +327,7 @@ def _tagestyp_setzen(
     # Mit ausdruecklichen Uhrzeiten wird GESETZT, nie umgeschaltet: wer die
     # Arbeitszeit eines schon eingetragenen Arbeitstags aendert, will ihn nicht
     # loeschen, auch nicht, wenn die neue Zeit zufaellig der alten gleicht.
-    umschalten = zeiten is None and aktueller_typ == dtype and aktuell_halb == half
+    umschalten = umschalten_erlaubt and zeiten is None and aktueller_typ == dtype and aktuell_halb == half
     if not umschalten:
         if zeiten is None and dtype in ZEIT_TYPEN:
             zeiten = arbeitszeit_vorgabe(db, mandant, dtype, day.weekday())
@@ -347,7 +348,13 @@ def _tagestyp_setzen(
 
     db.commit()
     from backend.scheduler import reschedule_week
-    reschedule_week(db, day)
+    # Der Tagestyp steht schon fest. Scheitert das Neuplanen, darf der Aufrufer
+    # keinen Fehler sehen: er wiederholte sonst und schaltete den Tag auf frei.
+    try:
+        reschedule_week(db, day)
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).exception("Neuplanen nach Tagestyp %s am %s gescheitert", dtype, day)
     return "frei" if umschalten else dtype
 
 
@@ -625,12 +632,15 @@ def set_day_type_public(
     dtype: str = Query(..., alias="type"),
     db: Session = Depends(get_db),
 ):
-    """Set day type via feed token (for external systems like tardis)."""
+    """Set day type via feed token (for external systems like tardis).
+
+    Setzt immer, schaltet nie um: ein Fremdsystem wiederholt nach einer Zeitueberschreitung,
+    und die zweite Anfrage machte den Tag sonst zu frei (Durchsicht 112)."""
     if not _verify_feed_token(token, db):
         raise HTTPException(status_code=403, detail="Invalid feed token")
     _typ_pruefen(dtype)
     day = _tag_parsen(date_str)
-    return {"date": day.isoformat(), "type": _tagestyp_setzen(db, day, dtype)}
+    return {"date": day.isoformat(), "type": _tagestyp_setzen(db, day, dtype, umschalten_erlaubt=False)}
 
 
 # --- Protected router (JWT auth, for Frontend) ---

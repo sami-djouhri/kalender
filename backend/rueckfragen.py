@@ -186,6 +186,27 @@ def einschaetzen(db: Session, sitzung: HabitSession, habit: Habit, zeilen, ziel_
     }
 
 
+def schaetzung_fuer(db: Session, sitzung: HabitSession) -> dict | None:
+    """Die Schaetzung fuer EINE Sitzung aus den Handy-Zeilen ihres Fensters.
+
+    Fuer den Konflikt-Loeser (Weg „verpasst“): `None`, wenn die Messung schon
+    spricht oder die Gewohnheit fehlt; sonst dieselbe Form wie in `offene`.
+    """
+    if sitzung.habit is None:
+        return None
+    von, bis = _ohne_zone(sitzung.start), _ohne_zone(sitzung.end)
+    zeilen = (
+        db.query(ZeitIst)
+        .filter(
+            ZeitIst.date >= (von - timedelta(days=1)).date(),
+            ZeitIst.date <= bis.date(),
+            ZeitIst.bestaetigt.in_(ZAEHLENDE_STAENDE),
+        )
+        .all()
+    )
+    return einschaetzen(db, sitzung, sitzung.habit, zeilen, _ziel_je_quelle(db))
+
+
 def _ziel_je_quelle(db: Session) -> dict:
     return {(q.dienst, q.kennung): q.habit_id for q in db.query(HabitQuelle).all()}
 

@@ -22,7 +22,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-MINDEST_TESTS=868
+MINDEST_TESTS=880
 
 lauf(){
   if [ "$#" -gt 0 ]; then
