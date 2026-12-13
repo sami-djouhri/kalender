@@ -61,7 +61,8 @@ def aufnehmen(db: Session, eintraege: list[dict], fenster_von=None, fenster_bis=
     Der Grund ist die Umbenennung. Benennt der Owner YouTube nachtraeglich, kommt
     dieselbe Stunde beim naechsten Abgleich als `com.google.android.youtube@…`
     statt als `kategorie:video@…`; ohne Ersetzen stuenden beide da und die Stunde
-    zaehlte doppelt. Ohne Fenster bleibt es beim reinen Hinzufuegen.
+    zaehlte doppelt. Ohne Fenster bleibt es beim reinen Hinzufuegen, ebenso
+    wenn eine Zeile abgelehnt wurde (Antwort `ersetzt: false`).
     """
     if len(eintraege) > MAX_EINTRAEGE:
         raise IngestFehler(f"Hoechstens {MAX_EINTRAEGE} Eintraege je Aufruf")
@@ -99,12 +100,20 @@ def aufnehmen(db: Session, eintraege: list[dict], fenster_von=None, fenster_bis=
             # Die Schwelle setzt der Zuschnitt (`zeitschnitt.mindestdauer`).
             "genau": bool(roh.get("genau", False)),
         })
-    entfernt = 0
-    if fenster_von is not None and fenster_bis is not None:
+    mit_fenster = fenster_von is not None and fenster_bis is not None
+    if mit_fenster:
         f_von = als_wanduhr(_als_zeitpunkt(fenster_von, "fenster_von"))
         f_bis = als_wanduhr(_als_zeitpunkt(fenster_bis, "fenster_bis"))
         if f_bis <= f_von or (f_bis - f_von) > timedelta(days=MAX_NACHLAUF_TAGE):
             raise IngestFehler("Fenster unbrauchbar (leer oder laenger als die Nachlaufzeit)")
+    ergebnis = stapel_aufnehmen(db, gepruefte)
+    entfernt = 0
+    # Ersetzt wird nur, wenn der ganze Stapel angenommen wurde. Eine abgelehnte
+    # Zeile fehlt sonst in `bleiben`, und ihr bisheriger Stand fiele weg; ein ganz
+    # ungueltiger Stapel leerte das Fenster. Bei Ablehnungen wird nur hinzugefuegt
+    # (`ersetzt: false`). Ein gueltiges leeres Fenster bleibt ein Ersetzen.
+    ersetzt = mit_fenster and not fehler and not ergebnis["fehler"]
+    if ersetzt:
         # Kennungen des Stapels samt Tagessuffix, wie `eintrag_aufnehmen` sie bildet.
         bleiben = {e["extern_id"] for e in gepruefte}
         for zeile in (
@@ -112,12 +121,14 @@ def aufnehmen(db: Session, eintraege: list[dict], fenster_von=None, fenster_bis=
             .filter(ZeitIst.quelle == QUELLE, ZeitIst.start >= f_von, ZeitIst.start < f_bis)
             .all()
         ):
-            if zeile.extern_id.split("#", 1)[0] not in bleiben:
+            # Beide Formen pruefen: geschrieben wird jetzt vor dem Abraeumen, eine
+            # Kennung mit eigenem `#` darf ihre eben geschriebene Zeile nicht verlieren.
+            if zeile.extern_id not in bleiben and zeile.extern_id.split("#", 1)[0] not in bleiben:
                 db.delete(zeile)
                 entfernt += 1
-        db.flush()
-    ergebnis = stapel_aufnehmen(db, gepruefte)
+        db.commit()
     ergebnis["entfernt"] = entfernt
+    ergebnis["ersetzt"] = ersetzt
     # Indizes der Vorpruefung zuerst; die des Stapels zaehlen in der gekuerzten Liste.
     ergebnis["abgelehnt"] += len(fehler)
     ergebnis["fehler"] = fehler + ergebnis["fehler"]

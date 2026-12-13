@@ -108,6 +108,30 @@ class FremdeBelegungenTest(unittest.TestCase):
         with self.assertRaises(fremde_belegungen.AbgleichFehler):
             self._abgleich([{"id": "a1", "start": um(SA, 14), "ende": um(SA, 13)}])
 
+    def test_fehler_in_woche_2_laesst_nichts_halb_stehen(self):
+        from unittest import mock
+        from backend import scheduler
+        eintraege = [{"id": "a1", "start": um(SA, 13), "ende": um(SA, 14)},
+                     {"id": "a2", "start": um(SA + timedelta(days=7), 13),
+                      "ende": um(SA + timedelta(days=7), 14)}]
+        echt = scheduler.schedule_week
+        aufrufe = []
+
+        def zweite_scheitert(db, montag, festschreiben=True):
+            aufrufe.append(montag)
+            if len(aufrufe) == 2:
+                raise RuntimeError("Woche 2 kaputt")
+            return echt(db, montag, festschreiben=festschreiben)
+
+        with mock.patch.object(scheduler, "schedule_week", zweite_scheitert):
+            with self.assertRaises(RuntimeError):
+                self._abgleich(eintraege)
+        self.assertEqual(self.db.query(FremdeBelegung).count(), 0)
+        # Der identische Neuversuch sieht den Unterschied wieder und plant beide Wochen.
+        antwort = self._abgleich(eintraege)
+        self.assertEqual(len(antwort["wochen_neu_geplant"]), 2)
+        self.assertEqual(self.db.query(FremdeBelegung).count(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

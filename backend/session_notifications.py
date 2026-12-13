@@ -216,6 +216,26 @@ def send_ntfy_notification(payload: dict[str, str]) -> bool:
         return False
 
 
+def _gerade_still(db: Session) -> bool:
+    """Schlaeft er (Home Assistant) oder laeuft eine gemeldete Pause? Dann kein Ping.
+
+    Nichts wird als gesendet markiert: was danach noch faellig ist, kommt nach.
+    Fail-open: jeder Fehler hier darf eine Erinnerung nicht verschlucken.
+    """
+    try:
+        from backend import handzeit, pause, schlaf
+        from backend.tenant import _session_sub
+
+        sub = _session_sub(db)
+        if not sub:
+            return False
+        jetzt = handzeit.jetzt()
+        return bool(schlaf.schlaeft_jetzt(db, sub, jetzt)) or pause.stand(db, sub, jetzt) is not None
+    except Exception:
+        logger.exception("Schlaf-/Pausenstand nicht lesbar, Erinnerungen laufen normal")
+        return False
+
+
 def process_session_notifications(
     db: Session,
     sender=send_ntfy_notification,
@@ -225,6 +245,9 @@ def process_session_notifications(
         return 0
 
     from backend.erinnerungen import app_uebernimmt
+
+    if _gerade_still(db):
+        return 0
 
     sent = 0
     for candidate in collect_due_session_notifications(db, now=now):

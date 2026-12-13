@@ -24,6 +24,7 @@ in beide Richtungen auf.
 
 import secrets
 
+from sqlalchemy import Integer, cast
 from sqlalchemy.orm import Session
 
 from backend.config import settings as app_settings
@@ -108,3 +109,37 @@ def mandant_fuer_feed_token(db: Session, token: str) -> str | None:
         if hmac.compare_digest(token.encode("utf-8"), zeile.value.encode("utf-8")):
             return zeile.owner_sub
     return None
+
+
+def stand_vorruecken(db: Session, sub: str, key: str, stand: int) -> bool:
+    """Merkt sich den Stand eines Vollabgleichs. ``False`` = die Meldung ist aelter.
+
+    Fuer Quellen, die den ganzen Bestand schicken (Kontakte): kommt ein alter
+    Vollabgleich nach einem neueren an, darf er ihn nicht ueberschreiben. Gleich
+    alt gilt als Wiederholung und wird angenommen (das Ersetzen ist idempotent).
+
+    Erst das bedingte UPDATE, dann lesen: das UPDATE holt die Schreibsperre,
+    ein zweiter Abgleich zur selben Zeit wartet und sieht danach den neuen Wert.
+    Kein Commit hier, der Stand gehoert in die Transaktion des Abgleichs.
+    """
+    geaendert = (
+        db.query(MandantEinstellung)
+        .filter(
+            MandantEinstellung.owner_sub == sub,
+            MandantEinstellung.key == key,
+            cast(MandantEinstellung.value, Integer) < stand,
+        )
+        .update({MandantEinstellung.value: str(stand)}, synchronize_session=False)
+    )
+    if geaendert:
+        return True
+    zeile = (
+        db.query(MandantEinstellung)
+        .filter(MandantEinstellung.owner_sub == sub, MandantEinstellung.key == key)
+        .first()
+    )
+    if zeile is None:
+        db.add(MandantEinstellung(owner_sub=sub, key=key, value=str(stand)))
+        db.flush()
+        return True
+    return int(zeile.value) <= stand

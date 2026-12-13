@@ -266,6 +266,7 @@ def eintrag_aufnehmen(db: Session, roh: dict) -> tuple[ZeitIst | None, str]:
                 schritte=roh.get("schritte"), kalorien=roh.get("kalorien"),
             )
             db.add(zeile)
+            db.flush()
             letzte, vorgang = zeile, "neu"
         else:
             vorhanden.date = tag

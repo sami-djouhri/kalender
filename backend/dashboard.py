@@ -64,6 +64,32 @@ def _todo_payload(todo: Todo, today: date) -> dict:
     }
 
 
+def _faelligkeit_payload(f, today: date) -> dict:
+    """Gemeldete Aufgabe aus dem Aufgaben-Dienst in der Form von `_todo_payload`.
+
+    `id` ist die Kennung im Aufgaben-Dienst, nicht die eines Kalender-Todos;
+    `quelle` sagt das dem Leser.
+    """
+    days_until = (f.faellig - today).days
+    return {
+        "id": f.extern_id,
+        "title": f.titel,
+        "description": None,
+        "priority": f.prioritaet,
+        "due_date": f.faellig.isoformat(),
+        "due_time": None,
+        "recurrence": None,
+        "project_id": None,
+        "days_until": days_until,
+        "is_overdue": days_until < 0,
+        "quelle": "aufgaben",
+    }
+
+
+def _payload_sort_key(item: dict) -> tuple:
+    return (TODO_PRIORITY_ORDER.get(item["priority"], 2), item["due_date"] or "9999", item["title"].lower())
+
+
 def _todo_sort_key(todo: Todo) -> tuple:
     return (
         TODO_PRIORITY_ORDER.get(todo.priority, 2),
@@ -151,6 +177,11 @@ def build_dashboard_data(db: Session) -> dict:
     overdue_todos = [_todo_payload(t, today) for t in open_todos if t.due_date and t.due_date < today]
     today_todos = [_todo_payload(t, today) for t in open_todos if t.due_date == today]
     floating_todos = [_todo_payload(t, today) for t in open_todos if not t.due_date]
+    from backend import fremde_belegungen
+
+    gemeldet = [_faelligkeit_payload(f, today) for f in fremde_belegungen.faellige(db, today)]
+    overdue_todos = sorted([*overdue_todos, *(t for t in gemeldet if t["is_overdue"])], key=_payload_sort_key)
+    today_todos = sorted([*today_todos, *(t for t in gemeldet if t["days_until"] == 0)], key=_payload_sort_key)
     important_todos = [
         t for t in [*overdue_todos, *today_todos, *floating_todos]
         if t["priority"] in {"dringend", "hoch"}
@@ -303,7 +334,7 @@ def build_dashboard_data(db: Session) -> dict:
             "today": today_todos,
             "floating": floating_todos,
             "important": important_todos,
-            "total_open": len(open_todos),
+            "total_open": len(open_todos) + len(gemeldet),
             "overdue_count": len(overdue_todos),
             "today_count": len(today_todos),
             "floating_count": len(floating_todos),

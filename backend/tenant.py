@@ -57,6 +57,7 @@ from backend.models import (
     Event,
     Fokusphase,
     FremdeBelegung,
+    FremdeFaelligkeit,
     Habit,
     HabitQuelle,
     HabitSession,
@@ -101,6 +102,7 @@ STRICT_TENANT_MODELS = (
     Lernplan,
     Lernziel,
     FremdeBelegung,
+    FremdeFaelligkeit,
     Papierkorb,
     ZeitRueckfrage,
     # Neue STRICT-Modelle hier eintragen (z.B. kuenftig ExternalCalendar/ExternalEvent

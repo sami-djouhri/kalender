@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from backend.models import FremdeBelegung
+from backend.models import FremdeBelegung, FremdeFaelligkeit
 from backend.wanduhr import als_wanduhr
 
 QUELLEN = ("aufgaben",)
@@ -87,9 +87,17 @@ def abgleichen(
 
     diese_woche = _montag(jetzt.date())
     geplant = sorted(w for w in wochen if w >= diese_woche)
-    for montag in geplant:
-        scheduler.schedule_week(db, montag)
-    db.commit()
+    # Ein Abgleich ist eine Einheit: Belegungen und alle Neuplanungen zusammen.
+    # Mit Commit je Woche stuenden nach einem Fehler in Woche 2 die Belegungen
+    # schon fest, und der identische Neuversuch saehe keinen Unterschied mehr,
+    # plante also keine Woche neu.
+    try:
+        for montag in geplant:
+            scheduler.schedule_week(db, montag, festschreiben=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return {
         "neu": neu,
         "geaendert": geaendert,
@@ -107,3 +115,68 @@ def im_zeitraum(db: Session, von: datetime, bis: datetime) -> list[tuple[datetim
         .all()
     )
     return [(z.start, z.end) for z in zeilen]
+
+
+PRIORITAETEN = ("niedrig", "mittel", "hoch")
+ENERGIEN = ("niedrig", "mittel", "hoch")
+
+
+def faelligkeiten_abgleichen(db: Session, quelle: str, eintraege: list[dict]) -> dict:
+    """Ersetzt die gemeldeten Fristen von `quelle` durch `eintraege`.
+
+    Ein Eintrag: {id, titel, faellig, ab?, prioritaet?, energie?, dauer_min?}.
+    Anders als bei den Belegungen plant hier nichts neu: eine Frist belegt keine
+    Zeit, sie wird nur vorgeschlagen und angezeigt.
+    """
+    if quelle not in QUELLEN:
+        raise AbgleichFehler(f"Unbekannte Quelle '{quelle}'")
+    if len(eintraege) > HOECHSTENS:
+        raise AbgleichFehler(f"Hoechstens {HOECHSTENS} Eintraege")
+
+    soll: dict[str, dict] = {}
+    for e in eintraege:
+        faellig = e["faellig"] if isinstance(e["faellig"], date) else date.fromisoformat(str(e["faellig"]))
+        ab = e.get("ab")
+        if ab is not None and not isinstance(ab, date):
+            ab = date.fromisoformat(str(ab))
+        prio = e.get("prioritaet") if e.get("prioritaet") in PRIORITAETEN else "mittel"
+        energie = e.get("energie") if e.get("energie") in ENERGIEN else "mittel"
+        soll[str(e["id"])] = {
+            "titel": (e.get("titel") or "")[:300], "faellig": faellig, "ab": ab,
+            "prioritaet": prio, "energie": energie, "dauer_min": e.get("dauer_min"),
+        }
+
+    bestand = {
+        f.extern_id: f
+        for f in db.query(FremdeFaelligkeit).filter(FremdeFaelligkeit.quelle == quelle).all()
+    }
+    neu = geaendert = entfernt = 0
+    for kennung, zeile in bestand.items():
+        if kennung not in soll:
+            db.delete(zeile)
+            entfernt += 1
+    for kennung, felder in soll.items():
+        zeile = bestand.get(kennung)
+        if zeile is None:
+            db.add(FremdeFaelligkeit(quelle=quelle, extern_id=kennung, **felder))
+            neu += 1
+            continue
+        if any(getattr(zeile, k) != v for k, v in felder.items()):
+            for k, v in felder.items():
+                setattr(zeile, k, v)
+            geaendert += 1
+    db.commit()
+    return {"neu": neu, "geaendert": geaendert, "entfernt": entfernt}
+
+
+def faellige(db: Session, tag: date, bis: date | None = None) -> list[FremdeFaelligkeit]:
+    """Gemeldete Fristen bis einschliesslich `bis` (Vorgabe `tag`), ohne Wiedervorlage
+    nach `tag`; frueheste Frist zuerst."""
+    bis = bis or tag
+    zeilen = (
+        db.query(FremdeFaelligkeit)
+        .filter(FremdeFaelligkeit.faellig <= bis)
+        .order_by(FremdeFaelligkeit.faellig, FremdeFaelligkeit.titel)
+        .all()
+    )
+    return [z for z in zeilen if z.ab is None or z.ab <= tag]

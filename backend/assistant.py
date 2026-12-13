@@ -67,6 +67,8 @@ def build_today(db: Session, day: date | None = None, now: datetime | None = Non
         "suggestions": suggest["suggestions"],
         "choice": suggest["choice"],
         "top_suggestion": suggest["top"],
+        "jetzt": suggest.get("jetzt"),
+        "ruhe": suggest.get("ruhe"),
         "free_minutes": suggest["free_minutes"],
         "next_free": suggest["next_free"],
         "backlog": backlog,

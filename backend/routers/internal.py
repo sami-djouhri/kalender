@@ -14,6 +14,9 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import Event, Todo
+from backend.recurrence import expand_events
+from backend.system_calendars import DAYTYPE_IDS
+from backend.wanduhr import als_wanduhr
 from backend.suchmuster import ESCAPE, enthaelt
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
@@ -78,3 +81,41 @@ def search(
             "url": f"/todos/{t.id}",
         })
     return results[:limit]
+
+
+@router.get("/window")
+def window(
+    start: datetime,
+    end: datetime,
+    _: None = Depends(_check_token),
+    db: Session = Depends(get_db),
+):
+    """Termine im Fenster [start, end], Serien aufgeloest, ohne Tagestyp-Kalender.
+
+    Fuer life-ops /today: die Textsuche oben ist kein Zeitfilter (sie filtert auf
+    Text und begrenzt vor dem Zeitfilter, sortiert neueste zuerst).
+    """
+    start, end = als_wanduhr(start), als_wanduhr(end)
+    if end <= start:
+        raise HTTPException(status_code=422, detail="end muss nach start liegen")
+    if (end - start).days > 31:
+        raise HTTPException(status_code=422, detail="Fenster hoechstens 31 Tage")
+    base = db.query(Event).filter(Event.calendar_id.notin_(DAYTYPE_IDS))
+    one_off = base.filter(
+        Event.recurrence_rule.is_(None), Event.end >= start, Event.start <= end
+    ).all()
+    recurring = base.filter(
+        Event.recurrence_rule.isnot(None), Event.start <= end
+    ).all()
+    return [
+        {
+            "id": str(e["id"]),
+            "kind": "event",
+            "title": e["title"],
+            "location": e.get("location") or "",
+            "start": e["start"].isoformat(),
+            "end": e["end"].isoformat(),
+            "all_day": bool(e.get("all_day")),
+        }
+        for e in expand_events(one_off + recurring, start, end)
+    ]

@@ -25,6 +25,10 @@ from tests.mandant_kopf import kopf, scharf_schalten
 BERLIN = ZoneInfo("Europe/Berlin")
 SUB_A = "kontakte-a"
 SUB_B = "kontakte-b"
+SUB_C = "kontakte-c"
+SUB_D = "kontakte-d"
+SUB_E = "kontakte-e"
+SUB_F = "kontakte-f"
 
 
 class KontakteAbgleichTest(unittest.TestCase):
@@ -38,6 +42,10 @@ class KontakteAbgleichTest(unittest.TestCase):
         auth = {"Authorization": f"Bearer {create_jwt_token()}"}
         cls.ha = kopf(SUB_A, auth)
         cls.hb = kopf(SUB_B, auth)
+        cls.hc = kopf(SUB_C, auth)
+        cls.hd = kopf(SUB_D, auth)
+        cls.he = kopf(SUB_E, auth)
+        cls.hf = kopf(SUB_F, auth)
 
     @classmethod
     def tearDownClass(cls):
@@ -88,6 +96,37 @@ class KontakteAbgleichTest(unittest.TestCase):
             headers=self.ha,
         )
         self.assertIn("Geburtstag (privat)", [e["title"] for e in r.json()])
+
+    def _geburtstage(self, kopfzeilen):
+        return {k["id"]: k["birthday"] for k in self.client.get("/api/contacts", headers=kopfzeilen).json()}
+
+    def test_verspaeteter_aelterer_abgleich_ueberschreibt_den_neueren_nicht(self):
+        """Korrigiertes Geburtsdatum kommt zuerst an, der alte Stand danach."""
+        r = self.client.put("/api/contacts/abgleich", headers=self.hc, json={
+            "eintraege": [{"id": "c-1", "name": "Cem", "birthday": "1991-04-02"}], "stand": 2000})
+        self.assertEqual(r.json(), {"ok": True, "anzahl": 1})
+        alt = self.client.put("/api/contacts/abgleich", headers=self.hc, json={
+            "eintraege": [{"id": "c-1", "name": "Cem", "birthday": "1991-02-04"}], "stand": 1000}).json()
+        self.assertTrue(alt["ok"])
+        self.assertTrue(alt["veraltet"])
+        self.assertEqual(self._geburtstage(self.hc), {"c-1": "1991-04-02"})
+
+    def test_neuerer_und_gleicher_stand_werden_angewendet(self):
+        for stand, datum in ((10, "1980-01-01"), (20, "1980-01-02"), (20, "1980-01-03")):
+            antwort = self.client.put("/api/contacts/abgleich", headers=self.hd, json={
+                "eintraege": [{"id": "d-1", "name": "Dora", "birthday": datum}], "stand": stand}).json()
+            self.assertNotIn("veraltet", antwort)
+            self.assertEqual(self._geburtstage(self.hd), {"d-1": datum})
+        # Ohne Stand (alter Client) wird weiter angewendet, auch nach einem gemerkten Stand.
+        self._abgleich(self.hd, [{"id": "d-1", "name": "Dora", "birthday": "1980-01-04"}])
+        self.assertEqual(self._geburtstage(self.hd), {"d-1": "1980-01-04"})
+
+    def test_stand_gilt_je_mandant(self):
+        self.client.put("/api/contacts/abgleich", headers=self.he, json={"eintraege": [], "stand": 10**18})
+        antwort = self.client.put("/api/contacts/abgleich", headers=self.hf, json={
+            "eintraege": [{"id": "f-1", "name": "Fee", "birthday": "1990-05-01"}], "stand": 5}).json()
+        self.assertNotIn("veraltet", antwort)
+        self.assertEqual(self._geburtstage(self.hf), {"f-1": "1990-05-01"})
 
     def test_unbekannte_art_abgelehnt(self):
         r = self.client.put("/api/contacts/abgleich", json={"eintraege": [

@@ -118,5 +118,27 @@ class AuthFlowTest(unittest.TestCase):
             db.close()
 
 
+class ClientIpTest(unittest.TestCase):
+    """Die Login-Bremse schluesselt nach der Adresse, die Tardis gesehen hat."""
+
+    def _ip(self, xff=None, peer="10.210.3.7"):
+        from types import SimpleNamespace
+        from backend.main import _client_ip
+        kopf = {"x-forwarded-for": xff} if xff is not None else {}
+        return _client_ip(SimpleNamespace(headers=kopf, client=SimpleNamespace(host=peer)))
+
+    def test_mitgeschickter_kopf_aendert_den_schluessel_nicht(self):
+        # nginx haengt die echte Gegenstelle hinten an ($proxy_add_x_forwarded_for).
+        self.assertEqual(self._ip("1.2.3.4, 192.0.2.10"), "192.0.2.10")
+        self.assertEqual(self._ip("9.9.9.9, 192.0.2.10"), "192.0.2.10")
+
+    def test_ohne_kopf_die_gegenstelle(self):
+        self.assertEqual(self._ip(), "10.210.3.7")
+        self.assertEqual(self._ip(""), "10.210.3.7")
+
+    def test_ein_eintrag(self):
+        self.assertEqual(self._ip("192.0.2.10"), "192.0.2.10")
+
+
 if __name__ == "__main__":
     unittest.main()

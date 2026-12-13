@@ -482,3 +482,30 @@ def belegungen_abgleichen(quelle: str, daten: BelegungenEin, db: Session = Depen
         return fremde_belegungen.abgleichen(db, quelle, [e.model_dump() for e in daten.eintraege])
     except fremde_belegungen.AbgleichFehler as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+
+class FaelligkeitEin(BaseModel):
+    id: str = Field(..., min_length=1, max_length=200)
+    titel: str = Field("", max_length=300)
+    faellig: date
+    ab: date | None = None
+    prioritaet: str = Field("mittel", max_length=10)
+    energie: str = Field("mittel", max_length=10)
+    dauer_min: int | None = Field(None, ge=1, le=1440)
+
+
+class FaelligkeitenEin(BaseModel):
+    eintraege: list[FaelligkeitEin] = Field(default_factory=list)
+
+
+@router.put("/faelligkeiten/{quelle}")
+def faelligkeiten_abgleichen(quelle: str, daten: FaelligkeitenEin, db: Session = Depends(get_db)):
+    """Ganze Liste offener Aufgaben mit Frist und ohne Uhrzeit (heute nur `aufgaben`);
+    ersetzt deren Bestand. Gelesen von Vorschlaegen und Uebersicht (seit 2026-12-13)."""
+    from backend import fremde_belegungen
+
+    try:
+        return fremde_belegungen.faelligkeiten_abgleichen(
+            db, quelle, [e.model_dump() for e in daten.eintraege])
+    except fremde_belegungen.AbgleichFehler as e:
+        raise HTTPException(status_code=422, detail=str(e))

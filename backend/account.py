@@ -30,6 +30,7 @@ from backend.models import (
     EventReminderLog,
     Fokusphase,
     FremdeBelegung,
+    FremdeFaelligkeit,
     JahrestagErinnerungLog,
     Habit,
     HabitQuelle,
@@ -96,6 +97,7 @@ _EXPORT_MODELS = [
     ("lernplaene", Lernplan),
     ("lernziele", Lernziel),
     ("fremde_belegungen", FremdeBelegung),
+    ("fremde_faelligkeiten", FremdeFaelligkeit),
 ]
 
 # Bewusst nicht im Export: mandant_einstellungen traegt den Feed-Token des
@@ -129,6 +131,7 @@ def account_summary(db: Session, sub: str | None = None) -> dict:
 _DELETE_MODELS = [
     Papierkorb,
     FremdeBelegung,
+    FremdeFaelligkeit,
     TodoCompletion,
     HabitSession,
     HabitQuelle,

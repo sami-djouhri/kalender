@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from backend import cross_app
+from backend import cross_app, jetzt
 from backend.tenant import _session_sub
 from backend.daily_energy import compute_day_capacity, energy_fits
 from backend.models import ActivityFeedback, Habit, HabitSession, Todo
@@ -373,45 +373,28 @@ def _habit_suggestions(progress: dict, capacity: dict) -> list[dict]:
 
 
 def _todo_suggestions(db: Session, day: date, capacity: dict) -> list[dict]:
+    """Ueberfaellige und heute faellige Aufgaben aus dem Aufgaben-Dienst.
+
+    Seit 2026-12-13 aus `fremde_faelligkeiten` (gemeldet vom Aufgaben-Dienst).
+    Vorher las diese Stelle die Todo-Tabelle des Kalenders, die seit dem Umzug
+    der Aufgaben (03.11.) leer ist: es kam nie ein Aufgaben-Vorschlag.
+    """
+    from backend import fremde_belegungen
+
     out = []
-    overdue = (
-        db.query(Todo)
-        .filter(
-            Todo.completed == False,  # noqa: E712
-            Todo.status.notin_(["done", "cancelled"]),
-            Todo.due_date.isnot(None),
-            Todo.due_date < day,
-        )
-        .order_by(Todo.due_date)
-        .limit(5)
-        .all()
-    )
-    for t in overdue:
+    zeilen = fremde_belegungen.faellige(db, day)
+    ueberfaellig = [z for z in zeilen if z.faellig < day][:5]
+    heute = [z for z in zeilen if z.faellig == day][:5]
+    for z, score, untertitel, grund in (
+        *((z, 72.0, f"überfällig seit {z.faellig.isoformat()}", "überfällige Aufgabe") for z in ueberfaellig),
+        *((z, 58.0, "heute fällig", "heute fällig") for z in heute),
+    ):
         out.append(_s(
-            "todo", t.title,
-            subtitle=f"überfällig seit {t.due_date.isoformat()}",
-            reason="überfällige Aufgabe", energy=t.energy_required or "mittel",
-            duration_min=t.estimated_minutes or DEFAULT_TODO_MINUTES,
-            score=72.0, source="todo",
-            action={"type": "todo", "todo_id": t.id}, sid=f"todo:{t.id}",
-        ))
-    due_today = (
-        db.query(Todo)
-        .filter(
-            Todo.completed == False,  # noqa: E712
-            Todo.status.notin_(["done", "cancelled", "scheduled"]),
-            Todo.due_date == day,
-        )
-        .limit(5)
-        .all()
-    )
-    for t in due_today:
-        out.append(_s(
-            "todo", t.title, subtitle="heute fällig",
-            reason="heute fällig", energy=t.energy_required or "mittel",
-            duration_min=t.estimated_minutes or DEFAULT_TODO_MINUTES,
-            score=58.0, source="todo",
-            action={"type": "todo", "todo_id": t.id}, sid=f"todo:{t.id}",
+            "todo", z.titel,
+            subtitle=untertitel, reason=grund, energy=z.energie or "mittel",
+            duration_min=z.dauer_min or DEFAULT_TODO_MINUTES,
+            score=score + (4.0 if z.prioritaet == "hoch" else 0.0), source="todo",
+            action={"type": "aufgabe", "aufgabe_id": z.extern_id}, sid=f"aufgabe:{z.extern_id}",
         ))
     return out
 
@@ -426,6 +409,13 @@ def build_suggestions(db: Session, day: date | None = None, now: datetime | None
     free_minutes, next_free = _free_minutes_today(db, day, now)
     # Im Namen DIESES Mandanten fragen, nicht headerlos (SAGKAL-012).
     signals = cross_app.gather_signals(_session_sub(db))
+    # Was gerade läuft (Schlaf, Pause, Timer, Handy, Termin, unterwegs), nur für heute.
+    lage = None
+    if day == now.date():
+        try:
+            lage = jetzt.erkennen(db, _session_sub(db), now)
+        except Exception:  # fail-soft: ohne Lagebild die Vorschläge wie bisher
+            logger.exception("Tätigkeit jetzt nicht erkennbar")
     progress = build_progress(db)
 
     candidates: list[dict] = []
@@ -450,6 +440,8 @@ def build_suggestions(db: Session, day: date | None = None, now: datetime | None
 
     # Feedback-Lernen: „wie ging's mir danach?" + „passt die Tageszeit?" hebt/dämpft Vorschläge.
     _apply_feedback_adjustment(db, candidates, ref=day, now_hour=now.hour)
+    if lage is not None:
+        candidates = jetzt.anpassen(candidates, lage)
 
     # Energie-Filter: was die Tageskapazität nicht trägt, fliegt raus (nur mit Check-in
     # streng; ohne Check-in ist max_task_energy 'hoch' → nichts wird gefiltert).
@@ -465,7 +457,8 @@ def build_suggestions(db: Session, day: date | None = None, now: datetime | None
 
     # Entscheidungsmodus: konkurrieren >=2 diskretionäre Optionen eng um denselben Slot?
     choice = None
-    if has_free:
+    beschaeftigt = lage is not None and lage.get("taetigkeit") in ("pause", "timer", "termin", "sitzung")
+    if has_free and not beschaeftigt:
         disc = [c for c in filtered if c["kind"] in _DISCRETIONARY]
         if len(disc) >= 2 and (disc[0]["score"] - disc[1]["score"]) <= 22:
             options = disc[:3]
@@ -492,4 +485,6 @@ def build_suggestions(db: Session, day: date | None = None, now: datetime | None
         "suggestions": filtered[:8],
         "choice": choice,
         "top": filtered[0] if filtered else None,
+        "jetzt": jetzt.als_antwort(lage) if lage is not None else None,
+        "ruhe": jetzt.ruhe(lage) if lage is not None else None,
     }

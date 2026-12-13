@@ -62,7 +62,7 @@ services:
       - ./data:/app/data
     networks:
       - app-net
-      - default
+      - kalender-net
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8085/health')"]
       interval: 30s
@@ -79,3 +79,8 @@ networks:
     ipam:
       config:
         - subnet: 10.212.2.0/24
+  kalender-net:
+    name: kalender-net
+    ipam:
+      config:
+        - subnet: 10.210.8.0/28

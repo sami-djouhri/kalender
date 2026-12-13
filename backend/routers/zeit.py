@@ -7,6 +7,7 @@ from datetime import date as date_type, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend import handyzeit, handzeit, rueckfragen, zeitstatistik
@@ -160,10 +161,16 @@ class HandyStapel(BaseModel):
 @router.post("/handy")
 def handy(data: HandyStapel, db: Session = Depends(get_db)):
     """Bildschirmzeit der Kalender-App (`backend/handyzeit.py`), Quelle fest `handy`."""
+    eintraege = [e.model_dump() for e in data.eintraege]
     try:
-        return handyzeit.aufnehmen(
-            db, [e.model_dump() for e in data.eintraege], data.fenster_von, data.fenster_bis,
-        )
+        try:
+            return handyzeit.aufnehmen(db, eintraege, data.fenster_von, data.fenster_bis)
+        except IntegrityError:
+            # Zwei Abgleiche zugleich (Handy wiederholt, waehrend der erste noch
+            # schreibt): der zweite traf auf die eben committeten Zeilen. Einmal
+            # neu, dann findet er sie und aktualisiert, statt mit 500 zu enden.
+            db.rollback()
+            return handyzeit.aufnehmen(db, eintraege, data.fenster_von, data.fenster_bis)
     except IngestFehler as exc:
         _fehler(exc)
 

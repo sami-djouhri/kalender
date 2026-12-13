@@ -87,6 +87,10 @@ class ContactAbgleichEintrag(BaseModel):
 
 class ContactAbgleich(BaseModel):
     eintraege: list[ContactAbgleichEintrag] = Field(default_factory=list, max_length=2000)
+    #: Monotoner Stand des Senders (``time.time_ns()`` beim Lesen). Ein aelterer
+    #: als der zuletzt angewendete wird nicht angewendet. Fehlt er (alte Clients),
+    #: wird wie bisher ersetzt.
+    stand: int | None = Field(default=None, ge=0)
 
 
 class ContactResponse(BaseModel):
@@ -158,6 +162,9 @@ class EventCreate(BaseModel):
     lon: float | None = Field(default=None, ge=-180, le=180)
     travel_mode: str | None = Field(default=None, pattern=r"^(pedestrian|bicycle|auto|transit)$")
     projekt: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,119}$")
+    #: Kennung des Anlege-Auftrags (Warteschlange der App); derselbe Schluessel
+    #: ein zweites Mal liefert den schon angelegten Termin statt eines neuen.
+    anlege_schluessel: str | None = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$")
 
     @field_validator("recurrence_rule")
     @classmethod

@@ -175,7 +175,9 @@ class SuggestionsTest(AdaptiveBaseTest):
         self.assertIn("erholung", kinds)
 
     def test_overdue_todo_surfaces(self):
-        self._todo("Steuer abgeben", due_date=FREI_DI - timedelta(days=3), estimated_minutes=30)
+        from backend import fremde_belegungen
+        fremde_belegungen.faelligkeiten_abgleichen(self.db, "aufgaben", [
+            {"id": "a1", "titel": "Steuer abgeben", "faellig": FREI_DI - timedelta(days=3), "dauer_min": 30}])
         out = build_suggestions(self.db, FREI_DI)
         titles = [s["title"] for s in out["suggestions"]]
         self.assertIn("Steuer abgeben", titles)

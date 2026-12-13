@@ -78,6 +78,9 @@ class Event(Base):
         Index("ix_events_calendar_id", "calendar_id"),
         Index("ix_events_start", "start"),
         Index("ix_events_end", "end"),
+        # Ein wiederholtes Anlegen (Antwort abgerissen, die Warteschlange der
+        # App schickt nochmal) trifft dieselbe Zeile statt eine zweite anzulegen.
+        Index("uq_events_anlege_schluessel", "owner_sub", "anlege_schluessel", unique=True),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
@@ -120,6 +123,7 @@ class Event(Base):
     # Uhrzeit (ein verschobener Termin machte die Uhrzeit mehrdeutig).
     travel_kind: Mapped[str | None] = mapped_column(String(10), nullable=True)
     projekt: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    anlege_schluessel: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -874,6 +878,42 @@ class FremdeBelegung(Base):
     # Berliner Wanduhr ohne Zone (backend/wanduhr.py).
     start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class FremdeFaelligkeit(Base):
+    """Offene Aufgaben mit Frist und ohne Uhrzeit, gemeldet vom Aufgaben-Dienst.
+
+    Seit 2026-12-13. Die Todo-Tabelle des Kalenders ist seit dem Umzug der
+    Aufgaben (03.11.) leer; Vorschlaege und Uebersicht lasen trotzdem dort und
+    zeigten nie eine faellige Aufgabe. Gemeldet wird wie bei `FremdeBelegung`
+    die **ganze** Liste (`fremde_belegungen.faelligkeiten_abgleichen`), der
+    Kalender fragt nicht nach (Entscheid 2026-11-13).
+
+    Gespeichert wird die Frist, nicht „ueberfaellig“: ob eine Aufgabe heute
+    faellig oder schon drueber ist, aendert sich um Mitternacht ohne jede
+    Bearbeitung. Das rechnet der Leser aus `faellig` und dem Tag.
+    `ab` ist das Wiedervorlage-Datum (`wartet_bis` im Dienst): davor wird die
+    Aufgabe nicht vorgeschlagen. STRICT-Tenant.
+    """
+
+    __tablename__ = "fremde_faelligkeiten"
+    __table_args__ = (
+        UniqueConstraint("owner_sub", "quelle", "extern_id", name="uq_fremde_faelligkeit"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    owner_sub: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True, server_default=_OWNER
+    )
+    quelle: Mapped[str] = mapped_column(String(30), nullable=False)
+    extern_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    titel: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    faellig: Mapped[date] = mapped_column(Date, nullable=False)
+    ab: Mapped[date | None] = mapped_column(Date, nullable=True)
+    prioritaet: Mapped[str] = mapped_column(String(10), nullable=False, default="mittel")
+    energie: Mapped[str] = mapped_column(String(10), nullable=False, default="mittel")
+    dauer_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

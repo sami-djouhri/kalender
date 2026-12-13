@@ -28,7 +28,7 @@ from backend.zugriffsprotokoll import filter_installieren
 # Frueh und ohne Bedingung: haelt den feed_token aus uvicorns Zugriffsprotokoll
 # (und damit aus Loki und den Off-Site-Sicherungen). Begruendung im Modul.
 filter_installieren()
-from backend.routers import account, anwesenheit, assistant, calendars, capture, contacts, events, feedback, goals, habits, ical, internal, mobile, papierkorb, places, planung, postfach, projects, reviews, schedule, search, secretary, tagesdecke, todos, zeit
+from backend.routers import account, anwesenheit, assistant, calendars, capture, contacts, events, feedback, goals, habits, ical, internal, mobile, papierkorb, pause, places, planung, postfach, projects, reviews, schedule, search, secretary, tagesdecke, todos, zeit
 from backend.routers.daytype import DAYTYPE_CALENDARS, DAYTYPE_IDS, FEIERTAG_CALENDAR_ID, _make_daytype_event, protected_router as daytype_protected, public_router as daytype_public
 import backend.tenant  # noqa: F401  (registriert Multi-Tenant-Scoping fuer Session-Events)
 from backend.schemas import AuthStatus, ChangePasswordRequest, LoginRequest, TokenResponse
@@ -51,6 +51,7 @@ def on_startup():
     _ensure_secret_key()
     _migrate_db()
     _migrate_orte()
+    _migrate_anlege_schluessel()
     # Aus demselben Grund wie _migrate_orte() hier oben und nicht bei
     #    _ensure_tagesdecke_tables() am Ende: sobald ZeitIst die drei neuen Spalten
     #    kennt, selektiert jede Query auf zeit_ist sie mit. Auf der gewachsenen
@@ -555,6 +556,24 @@ def _migrate_anstrengung():
             conn.rollback()
 
 
+def _migrate_anlege_schluessel():
+    """`events.anlege_schluessel` plus eindeutiger Index je Konto (2026-12-13). Idempotent.
+
+    create_all legt den Index nur mit einer neuen Tabelle an. NULL zaehlt in
+    SQLite nicht als gleich, Termine ohne Schluessel stoeren also nicht.
+    """
+    with engine.connect() as conn:
+        try:
+            conn.execute(text("ALTER TABLE events ADD COLUMN anlege_schluessel VARCHAR(64)"))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_events_anlege_schluessel"
+            " ON events (owner_sub, anlege_schluessel)"))
+        conn.commit()
+
+
 def _migrate_nur_zuhause():
     """`habits.nur_zuhause` (backend/anwesenheit.py), Vorgabe 1. Idempotent."""
     with engine.connect() as conn:
@@ -925,9 +944,16 @@ def get_current_user(request: Request) -> str:
 # --- Auth endpoints ---
 
 def _client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for", "")
+    """Schluessel der Login-Bremse: die Adresse, die Tardis selbst gesehen hat.
+
+    Der LETZTE Eintrag, nicht der erste: nginx setzt `$proxy_add_x_forwarded_for`,
+    haengt die echte Gegenstelle also HINTEN an einen mitgeschickten Kopf an. Der
+    erste Eintrag ist frei vom Client gewaehlt; mit ihm liess sich die Bremse durch
+    einen neuen Wert je Versuch umgehen (gefunden 2026-12-12).
+    """
+    xff = [teil.strip() for teil in request.headers.get("x-forwarded-for", "").split(",") if teil.strip()]
     if xff:
-        return xff.split(",")[0].strip()
+        return xff[-1]
     return request.client.host if request.client else "unknown"
 
 
@@ -1310,6 +1336,7 @@ app.include_router(planung.router, dependencies=protected_dependencies)
 app.include_router(tagesdecke.router, dependencies=protected_dependencies)
 app.include_router(zeit.router, dependencies=protected_dependencies)
 app.include_router(anwesenheit.router, dependencies=protected_dependencies)
+app.include_router(pause.router, dependencies=protected_dependencies)
 # Home Assistant meldet mit eigenem Melder-Token, ohne JWT (wie /api/zeit/ingest).
 app.include_router(anwesenheit.melder_router)
 # Eigener Token statt JWT: ein Messgeraet kann kein JWT halten. Ohne gesetzten

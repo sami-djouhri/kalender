@@ -1,8 +1,9 @@
 import logging
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
@@ -130,15 +131,37 @@ def _tag_nachplanen(db: Session, *tage) -> None:
             logger.exception("Wege fuer %s nicht nachgeplant", tag)
 
 
+def _mit_schluessel(db: Session, schluessel: str) -> Event | None:
+    """Der schon angelegte Termin zu diesem Anlege-Auftrag (Scoping ueber get_db)."""
+    return db.query(Event).filter(Event.anlege_schluessel == schluessel).first()
+
+
 @router.post("", response_model=EventResponse, status_code=201)
-def create_event(data: EventCreate, db: Session = Depends(get_db)):
+def create_event(data: EventCreate, antwort: Response, db: Session = Depends(get_db)):
+    """Termin anlegen.
+
+    Derselbe ``anlege_schluessel`` ein zweites Mal (Antwort abgerissen, die
+    Warteschlange der App schickt nochmal): der schon angelegte Termin, 200.
+    """
+    if data.anlege_schluessel and (schon := _mit_schluessel(db, data.anlege_schluessel)):
+        antwort.status_code = 200
+        return schon
     cal = db.query(Calendar).filter(Calendar.id == data.calendar_id).first()
     if not cal:
         raise HTTPException(status_code=404, detail="Calendar not found")
     _kalender_pruefen(data.calendar_id)
     event = Event(**data.model_dump())
     db.add(event)
-    db.flush()          # braucht die id, bevor der Weg auf sie zeigen kann
+    try:
+        db.flush()          # braucht die id, bevor der Weg auf sie zeigen kann
+    except IntegrityError:
+        # Zwei gleiche Auftraege zugleich: der zweite trifft den Index.
+        db.rollback()
+        schon = data.anlege_schluessel and _mit_schluessel(db, data.anlege_schluessel)
+        if not schon:
+            raise
+        antwort.status_code = 200
+        return schon
     weg_aktualisieren(db, event)
     db.commit()
     db.refresh(event)

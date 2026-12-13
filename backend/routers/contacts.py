@@ -2,11 +2,16 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from backend.birthday_utils import regenerate_birthday_events
+from backend.config import settings
 from backend.database import get_db
+from backend.mandant_einstellungen import stand_vorruecken
 from backend.models import Contact
 from backend.schemas import ContactAbgleich, ContactCreate, ContactResponse, ContactUpdate
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
+
+# Schluessel in `mandant_einstellungen`: Stand des zuletzt angewendeten Abgleichs.
+ABGLEICH_STAND = "kontakte_abgleich_stand"
 
 
 @router.get("", response_model=list[ContactResponse])
@@ -33,7 +38,16 @@ def abgleich(data: ContactAbgleich, db: Session = Depends(get_db)) -> dict:
     Jahrestag. Ersetzt wird in einer Transaktion, damit ein abgebrochener
     Abgleich keinen halben Bestand hinterlaesst. Die Session ist auf den
     Mandanten gescoped, das Loeschen trifft also nur seine Zeilen.
+
+    Mit ``stand`` wird ein verspaeteter aelterer Vollabgleich verworfen
+    (``veraltet: true``), sonst ersetzte er einen neueren, etwa ein korrigiertes
+    Geburtsdatum durch das alte. Ohne ``stand`` (alte Clients) wie bisher.
     """
+    sub = db.info.get("owner_sub") or settings.DEFAULT_OWNER_SUB
+    if data.stand is not None and sub:
+        if not stand_vorruecken(db, sub, ABGLEICH_STAND, data.stand):
+            db.rollback()
+            return {"ok": True, "veraltet": True, "anzahl": 0}
     db.query(Contact).delete(synchronize_session=False)
     for e in data.eintraege:
         db.add(Contact(

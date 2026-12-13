@@ -123,6 +123,16 @@ class HandyzeitTest(unittest.TestCase):
             zeile = db.query(ZeitIst).one()
             self.assertEqual(zeile.end.replace(tzinfo=None), self.jetzt)
 
+    def test_dieselbe_kennung_zweimal_im_stapel_gibt_keinen_500(self):
+        erst = self._eintrag("com.duolingo", 30, 10)
+        spaeter = dict(erst, ende=_iso(self.jetzt))
+        antwort = self._senden(erst, spaeter)
+        self.assertEqual(antwort.status_code, 200, antwort.text)
+        self.assertEqual((antwort.json()["aufgenommen"], antwort.json()["aktualisiert"]), (1, 1))
+        with SessionLocal() as db:
+            zeile = db.query(ZeitIst).one()
+            self.assertEqual(zeile.end.replace(tzinfo=None), self.jetzt)
+
     def test_freier_text_als_kennung_wird_abgelehnt_der_rest_geschrieben(self):
         antwort = self._senden(
             self._eintrag("Ein Videotitel mit Leerzeichen", 60, 30),
@@ -151,6 +161,45 @@ class HandyzeitTest(unittest.TestCase):
         bloecke = self._ist()
         self.assertEqual([[a["titel"] for a in b["anteile"]] for b in bloecke], [["YouTube"]])
         self.assertEqual(bloecke[0]["minuten"], 60)
+
+    def _fenster(self, *eintraege, stunden=3):
+        fenster = {"fenster_von": _iso(self.jetzt - timedelta(hours=stunden)), "fenster_bis": _iso(self.jetzt)}
+        return self.client.post("/api/zeit/handy", json={"eintraege": list(eintraege), **fenster},
+                                headers=self.auth).json()
+
+    def test_eine_abgelehnte_zeile_loescht_ihren_bisherigen_stand_nicht(self):
+        """Fenster mit einer ungueltigen Zeile: nur hinzufuegen, nichts entfernen."""
+        video = self._eintrag("kategorie:video", 90, 60)
+        lernen = self._eintrag("com.duolingo", 50, 30)
+        self._fenster(video, lernen)
+        kaputt = dict(lernen, art="quatsch")
+        antwort = self._fenster(video, kaputt)
+        self.assertEqual(antwort["abgelehnt"], 1)
+        self.assertEqual(antwort["entfernt"], 0)
+        self.assertIs(antwort["ersetzt"], False)
+        with SessionLocal() as db:
+            kennungen = sorted(z.extern_id for z in db.query(ZeitIst).all())
+        self.assertEqual(kennungen, sorted([video["extern_id"], lernen["extern_id"]]))
+
+    def test_ganz_ungueltiger_stapel_leert_das_fenster_nicht(self):
+        self._fenster(self._eintrag("kategorie:video", 90, 60), self._eintrag("com.duolingo", 50, 30))
+        antwort = self._fenster(self._eintrag("Freier Text", 90, 60), self._eintrag("noch einer", 50, 30))
+        self.assertEqual((antwort["aufgenommen"], antwort["abgelehnt"]), (0, 2))
+        self.assertEqual(antwort["entfernt"], 0)
+        self.assertIs(antwort["ersetzt"], False)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(ZeitIst).count(), 2)
+
+    def test_gueltiges_leeres_fenster_ersetzt_weiter(self):
+        self._fenster(self._eintrag("kategorie:video", 90, 60))
+        antwort = self._fenster()
+        self.assertIs(antwort["ersetzt"], True)
+        self.assertEqual(antwort["entfernt"], 1)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(ZeitIst).count(), 0)
+
+    def test_ohne_fenster_wird_nicht_ersetzt(self):
+        self.assertIs(self._senden(self._eintrag("kategorie:video", 90, 60)).json()["ersetzt"], False)
 
     def test_ohne_fenster_bleibt_altes_stehen_und_ausserhalb_wird_nichts_entfernt(self):
         frueh = self._eintrag("kategorie:video", 300, 260)
